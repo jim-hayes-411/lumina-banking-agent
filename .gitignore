@@ -137,3 +137,6 @@ dist
 
 # macOS Finder files
 .DS_Store
+
+# Demo output: leads created by Lumina (contains transcripts)
+data/leads.json

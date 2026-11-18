@@ -51,17 +51,48 @@
         <h2>Customer profile</h2>
         <dl class="profile" id="profile"></dl>
       </section>
-      <section class="panel-section grow">
+      <section class="panel-section">
+        <h2>Eligibility <span class="h2-note">rules run by the server</span></h2>
+        <ul class="eligibility" id="eligibility"></ul>
+      </section>
+      <section class="panel-section">
+        <h2>Procedure</h2>
+        <div id="procedure"></div>
+      </section>
+      <section class="panel-section">
         <h2>Activity</h2>
         <ol class="activity" id="activity"></ol>
       </section>
       <section class="panel-section">
         <h2>Lead / Handoff</h2>
-        <div class="placeholder">No lead or handoff yet.<br /><span>Procedures arrive in Phase 2.</span></div>
+        <div id="handoffs"></div>
       </section>
+      <details class="panel-section demo-controls" id="demo-controls">
+        <summary>Demo controls</summary>
+        <div class="demo-body">
+          <button type="button" class="ghost-btn" id="new-session">↻ New session</button>
+          <button type="button" class="ghost-btn" id="show-procedures">Show procedures</button>
+          <div class="persona-hint">
+            <div class="persona-title">Test emails (any 6-digit code; 000000 = wrong)</div>
+            <ul id="personas"></ul>
+          </div>
+        </div>
+      </details>
     </aside>
   </div>
   </div>
+
+  <!-- Read-only view of the procedure configs (Demo controls → Show procedures) -->
+  <dialog class="proc-dialog" id="proc-dialog">
+    <div class="proc-dialog-head">
+      <div>
+        <div class="proc-dialog-title">Procedures</div>
+        <div class="proc-dialog-sub">Loaded from /procedures/*.json. Business logic lives in config, not in the prompt.</div>
+      </div>
+      <button type="button" class="link-btn dark" id="close-procedures">Close</button>
+    </div>
+    <div class="proc-dialog-body" id="proc-list"></div>
+  </dialog>
 
   <script src="app.js"></script>
 </body>

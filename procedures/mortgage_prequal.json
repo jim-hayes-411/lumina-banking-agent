@@ -1,0 +1,35 @@
+{
+  "id": "mortgage_prequal",
+  "name": "Mortgage pre-qualification",
+  "product_interest": "Purchase mortgage",
+  "trigger": {
+    "intents": ["buying a home", "buy a house", "mortgage", "first-time homebuyer", "pre-qualification", "pre-approval"],
+    "eligibility": {
+      "description": "No current mortgage (mortgage status is \"none\")",
+      "all": [{ "type": "mortgage_status", "equals": "none" }]
+    },
+    "proactive": {
+      "after": ["lending"],
+      "offer": "If you're thinking about buying a home at some point, I can help you get started with a mortgage pre-qualification. Would that be useful?"
+    }
+  },
+  "steps": [
+    { "id": "buying_timeline", "type": "question", "ask": "When are you hoping to buy?", "options": ["Within 3 months", "3–6 months", "6–12 months", "Just exploring"] },
+    { "id": "price_range", "type": "question", "ask": "What price range are you looking at?", "options": ["Under $300K", "$300K–$500K", "$500K–$750K", "Over $750K"] },
+    { "id": "first_time_buyer", "type": "question", "ask": "Would this be your first home?", "options": ["Yes", "No"] },
+    { "id": "target_area", "type": "question", "ask": "What area are you hoping to buy in?" },
+    { "id": "preferred_contact", "type": "question", "ask": "How would you prefer a specialist reach you?", "options": ["Phone", "Email", "Video call"] },
+    { "id": "consent", "type": "consent", "ask": "May a Northlake specialist contact you about this?" },
+    { "id": "appointment", "type": "appointment", "ask": "Pick a time for a call in the appointment card." }
+  ],
+  "guardrails": [
+    "Never quote interest rates, APRs or payment estimates.",
+    "Never say how much they qualify for or could borrow. A loan officer reviews that during pre-qualification.",
+    "Never approve, pre-approve or promise credit.",
+    "Never ask for an SSN, income documents or full account numbers."
+  ],
+  "outcome": {
+    "lead_type": "Purchase mortgage lead",
+    "handoff_target": { "name": "Maria Chen", "title": "Mortgage Loan Officer", "credential": "NMLS #000000", "team": "Mortgage Lending" }
+  }
+}

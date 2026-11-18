@@ -1,12 +1,15 @@
 // server.js — the back end. Runs on your computer, never in the browser.
-// It does three jobs:
+// It does four jobs:
 //   1. Serves the chat web page (the files in /public)
 //   2. Handles POST /api/chat: runs the conversation with Claude (including any
-//      tool calls) and returns { reply, cards, otp, agent_view } to the browser
+//      tool calls) and returns { reply, cards, otp, appointment, booking,
+//      escalation, agent_view } to the browser
 //   3. Owns identity verification. Each chat has a server-side session; the
 //      one-time code goes straight to POST /api/verify (never through Claude),
-//      and the account tools refuse unless that session is verified, whatever
-//      the conversation says.
+//      and the account tools refuse unless that session is verified.
+//   4. Runs procedures (config files in /procedures): eligibility is computed
+//      here from customer records, the server tracks the current step, and a
+//      completed procedure with consent becomes a Salesforce-style lead.
 
 import "dotenv/config"; // loads variables from .env into process.env
 import express from "express";
@@ -25,13 +28,26 @@ import {
   lendingStatus,
   profileSummary,
 } from "./bank-data.js";
+import {
+  procedures,
+  getProcedure,
+  checkEligibility,
+  checkAll,
+  newRun,
+  currentStep,
+  describeStep,
+  makeSlots,
+  buildLead,
+  formatTranscript,
+} from "./procedures.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AGENTS_DIR = path.join(here, "agents");
+const LEADS_FILE = path.join(here, "data", "leads.json");
 const PORT = process.env.PORT || 3001;
 const MODEL = "claude-sonnet-5-5";
 const AGENT = "lumina"; // agents/lumina.md
-const MAX_TOOL_ROUNDS = 6; // safety limit on back-and-forth tool calls per message
+const MAX_TOOL_ROUNDS = 8; // safety limit on back-and-forth tool calls per message
 const MAX_OTP_ATTEMPTS = 3; // wrong codes before verification locks
 const SESSION_IDLE_MS = 2 * 60 * 60 * 1000; // forget sessions idle for 2 hours
 
@@ -57,6 +73,13 @@ function newSession() {
     pendingCustomerId: null, // whose code we "sent"
     customerId: null, // set only by a successful /api/verify
     failedAttempts: 0,
+    eligibility: null, // results of every procedure's eligibility rule, run at verification
+    run: null, // the active (or last) procedure run
+    offerSurfaced: null, // the one proactive offer this session may make (procedure id)
+    offers: [], // { procedure, name, outcome: made | accepted | declined, at }
+    declined: new Set(), // procedures the customer said no to
+    handoffs: [], // leads and escalations created
+    history: [], // last conversation the browser sent, for transcripts
     activity: [], // the Agent view's activity log
     lastSeen: Date.now(),
   };
@@ -78,24 +101,160 @@ setInterval(() => {
 // Add a line to the session's activity log. status: ok | fail | blocked | info
 function logActivity(session, kind, label, status) {
   session.activity.push({ at: new Date().toISOString(), kind, label, status });
-  if (session.activity.length > 200) session.activity.shift();
+  if (session.activity.length > 300) session.activity.shift();
+}
+
+function logOffer(session, procedure, outcome) {
+  session.offers.push({ procedure: procedure.id, name: procedure.name, outcome, at: new Date().toISOString() });
+  const label = { made: "Offer made", accepted: "Offer accepted", declined: "Offer declined" }[outcome];
+  logActivity(session, "offer", `${label}: ${procedure.name}`, outcome === "declined" ? "fail" : "ok");
 }
 
 // Everything the Agent view panel shows, built from server-side state only.
 function agentView(session) {
   const customer = session.customerId ? getCustomer(session.customerId) : null;
+  let procedure = null;
+  if (session.run) {
+    const p = getProcedure(session.run.id);
+    const step = currentStep(session.run);
+    procedure = {
+      id: p.id,
+      name: p.name,
+      status: session.run.status,
+      step: step && session.run.status === "active" ? { id: step.id, number: step.number, total: step.total } : null,
+      total: p.steps.length,
+      answers: session.run.answers,
+      consent: session.run.consent,
+      appointment: session.run.appointment,
+    };
+  }
   return {
     auth: session.auth,
     name: customer?.name ?? null,
     profile: customer ? profileSummary(customer) : null,
+    eligibility: session.eligibility,
+    procedure,
+    offers: session.offers,
+    handoffs: session.handoffs,
     activity: session.activity,
-    lead: null, // Phase 2: procedures and handoff to sales
   };
+}
+
+// ---------------------------------------------------------------------------
+// Summaries for the specialist (lead Description, escalation summary)
+// ---------------------------------------------------------------------------
+
+async function summarize(instructions, details) {
+  try {
+    const response = await client.beta.messages.create({
+      model: MODEL,
+      max_tokens: 400,
+      system:
+        "You write short internal notes for Northlake Bank specialists. Plain text, 2–3 sentences, no greeting, " +
+        "no markdown. State only facts from the material given. Never include rates, approval amounts or full account numbers.",
+      messages: [{ role: "user", content: `${instructions}\n\n${details}` }],
+      output_config: { effort: "low" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+    });
+    const text = response.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    if (text) return text;
+  } catch (err) {
+    console.error("Summary failed:", err.message);
+  }
+  return null;
+}
+
+function appendLead(lead) {
+  let leads = [];
+  try {
+    leads = JSON.parse(fs.readFileSync(LEADS_FILE, "utf8"));
+    if (!Array.isArray(leads)) leads = [];
+  } catch {
+    // no file yet (or unreadable): start a new list
+  }
+  leads.push(lead);
+  fs.writeFileSync(LEADS_FILE, JSON.stringify(leads, null, 2) + "\n");
+}
+
+// Book a slot for the active procedure and create the lead. Used by the
+// appointment card (POST /api/appointment) and the book_appointment tool.
+async function bookAppointment(session, slotId, history) {
+  const run = session.run;
+  if (!run || run.status !== "active" || run.consent !== true || !run.slots) return { status: "no_appointment_pending" };
+  if (run.appointment) return { status: "already_booked", appointment: run.appointment };
+  const slot = run.slots.find((s) => s.slot_id === slotId);
+  if (!slot) return { status: "unknown_slot", slots: run.slots };
+
+  const procedure = getProcedure(run.id);
+  const target = procedure.outcome.handoff_target;
+  const customer = getCustomer(session.customerId);
+  run.appointment = { slot_id: slot.slot_id, start: slot.start, label: slot.label };
+  run.status = "completed";
+  logActivity(session, "procedure", `Appointment booked: ${slot.label} with ${target.name}`, "ok");
+  logActivity(session, "procedure", `Procedure completed: ${procedure.name}`, "ok");
+
+  const transcript = formatTranscript(history);
+  const answers = Object.entries(run.answers).map(([k, v]) => `${k}: ${v}`).join("\n");
+  const description =
+    (await summarize(
+      `Summarize this ${procedure.outcome.lead_type} for ${target.name}, ${target.title}, who will contact the customer. ` +
+        `Mention what they want, their timeline and how to reach them.`,
+      `Customer: ${customer.name} (existing customer since ${customer.customerSince})\nProcedure: ${procedure.name}\n` +
+        `Qualification answers:\n${answers}\nAppointment: ${slot.label}\n\nTranscript:\n${transcript}`
+    )) ||
+    `${customer.name} completed the ${procedure.name} procedure in chat and agreed to be contacted. ` +
+      `Appointment booked for ${slot.label}.`;
+
+  const lead = buildLead({ customer, run, description, transcript });
+  session.handoffs.push({ kind: "lead", data: lead });
+  appendLead(lead);
+  logActivity(session, "handoff", `Lead created: ${procedure.product_interest} → ${target.name}`, "ok");
+  return { status: "booked", appointment: run.appointment, specialist: target, lead_created: true };
+}
+
+async function escalate(session, reason, history) {
+  if (session.handoffs.some((h) => h.kind === "escalation")) return { status: "already_escalated" };
+  const customer = session.auth === "verified" ? getCustomer(session.customerId) : null;
+  const run = session.run?.status === "active" ? session.run : null;
+  const step = run && currentStep(run);
+  if (run) run.status = "escalated";
+
+  const transcript = formatTranscript(history);
+  const description =
+    (await summarize(
+      "Summarize this chat for the human specialist taking over. Say what the customer needs, what has been done so far " +
+        "and anything still open.",
+      `Reason for escalation: ${reason}\nIdentity verified: ${customer ? `yes (${customer.name})` : "no"}\n` +
+        (run ? `In-progress procedure: ${run.id}, at step ${step?.id ?? "end"}\n` : "") +
+        `\nTranscript:\n${transcript}`
+    )) || `Customer asked for a human. Reason: ${reason}.`;
+
+  const escalation = {
+    attributes: { type: "Case" },
+    Subject: "Service escalation from Lumina Chat",
+    Type: "Service escalation",
+    Status: "Waiting for specialist",
+    Origin: "Lumina Chat",
+    Reason__c: reason,
+    Verified__c: Boolean(customer),
+    Customer__c: customer ? customer.name : "Anonymous visitor",
+    Email__c: customer ? customer.email : null,
+    Active_Procedure__c: run ? { procedure: run.id, step: step?.id ?? null, answers: { ...run.answers } } : null,
+    Description: description,
+    Conversation_Transcript__c: transcript,
+    CreatedDate: new Date().toISOString(),
+  };
+  session.handoffs.push({ kind: "escalation", data: escalation });
+  logActivity(session, "handoff", `Service escalation created${customer ? ` (verified: ${customer.name})` : " (not verified)"}`, "ok");
+  return { status: "escalated", message: "A Northlake specialist is being connected (demo)." };
 }
 
 // ---------------------------------------------------------------------------
 // Tools: descriptions Claude reads to decide when and how to call each tool.
 // ---------------------------------------------------------------------------
+const PROCEDURE_IDS = procedures.map((p) => p.id);
+
 const TOOLS = [
   {
     name: "search_knowledge",
@@ -132,15 +291,88 @@ const TOOLS = [
     name: "get_account_summary",
     description:
       "Data connector: the verified customer's checking and savings accounts (account name, last 4 digits, balance). " +
-      "Shows an account card under your reply. Works only after identity verification.",
+      "Shows an account card under your reply. Works only after identity verification. The result may include an " +
+      "offer_opportunity you're allowed to mention.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "get_lending_status",
     description:
       "Data connector: the verified customer's mortgage status and any loans with Northlake (balance, payment " +
-      "status, payments made). Shows a lending card under your reply. Works only after identity verification.",
+      "status, payments made). Shows a lending card under your reply. Works only after identity verification. " +
+      "The result may include an offer_opportunity you're allowed to mention.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "record_offer",
+    description:
+      "Log a proactive offer. Call with outcome 'made' in the same turn you make the offer from an offer_opportunity, " +
+      "and with 'declined' when the customer says no to it. (If they accept, call start_procedure with reason 'accepted_offer'.)",
+    input_schema: {
+      type: "object",
+      properties: {
+        procedure_id: { type: "string", enum: PROCEDURE_IDS },
+        outcome: { type: "string", enum: ["made", "declined"] },
+      },
+      required: ["procedure_id", "outcome"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "start_procedure",
+    description:
+      "Start a procedure (a guided conversation that ends with an optional specialist follow-up). Works only for " +
+      "verified customers who are eligible; the bank's system checks both. Returns the procedure's guardrails and " +
+      "the first step to ask.",
+    input_schema: {
+      type: "object",
+      properties: {
+        procedure_id: { type: "string", enum: PROCEDURE_IDS },
+        reason: { type: "string", enum: ["customer_asked", "accepted_offer"] },
+      },
+      required: ["procedure_id", "reason"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "record_answer",
+    description:
+      "Save the customer's answer to a step of the active procedure, by step_id. Returns the next step. " +
+      "For the consent step, answer must be exactly 'yes' or 'no', and only what the customer explicitly said. " +
+      "If they answered several steps in one message, call this once per step.",
+    input_schema: {
+      type: "object",
+      properties: {
+        step_id: { type: "string" },
+        answer: { type: "string", description: "The customer's answer in a few words" },
+      },
+      required: ["step_id", "answer"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "book_appointment",
+    description:
+      "Book one of the offered appointment slots when the customer tells you their choice in the chat " +
+      "(they can also click a slot in the card). Creates the lead for the specialist.",
+    input_schema: {
+      type: "object",
+      properties: { slot_id: { type: "string", description: "e.g. 's2'" } },
+      required: ["slot_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "escalate_to_human",
+    description:
+      "Hand the conversation to a human Northlake specialist. Call it right away when the customer asks for a person " +
+      "or an agent. Creates a service escalation with a summary and the transcript.",
+    input_schema: {
+      type: "object",
+      properties: { reason: { type: "string", description: "Why, in a few words" } },
+      required: ["reason"],
+      additionalProperties: false,
+    },
   },
 ];
 
@@ -151,10 +383,45 @@ const NOT_VERIFIED = {
     "Ask for the email on file and call start_verification.",
 };
 
-// Run one tool call. Returns { content, is_error? } for Claude. Cards to show go
-// in `out.cards` and the OTP form in `out.otp`; card data always comes from the
-// customer records, never from Claude.
-function runTool(name, input, session, out) {
+// The one proactive offer this session may make, after a data card of `kind`.
+// Picked in code: eligible, relevant to the card, not declined, and only once.
+function offerOpportunity(session, kind) {
+  if (session.offerSurfaced || session.run?.status === "active" || !session.eligibility) return null;
+  for (const result of session.eligibility) {
+    const p = getProcedure(result.id);
+    if (!result.eligible || session.declined.has(p.id) || !p.trigger.proactive?.after.includes(kind)) continue;
+    session.offerSurfaced = p.id;
+    logActivity(session, "offer", `Offer opportunity: ${p.name} (eligible)`, "info");
+    return {
+      procedure_id: p.id,
+      suggested_offer: p.trigger.proactive.offer,
+      instructions:
+        "After summarizing the data, you may make this ONE soft offer in your own words, and call record_offer " +
+        "with outcome 'made'. If the customer declines, call record_offer with 'declined' and don't raise it again.",
+    };
+  }
+  return null;
+}
+
+function stepPayload(run, extra = {}) {
+  const step = currentStep(run);
+  return {
+    ...extra,
+    next_step: describeStep(step),
+    instructions:
+      step?.type === "consent"
+        ? `Ask exactly: "${step.ask}" Record only an explicit yes or no.`
+        : "Ask the next step in your own words, one question at a time. If they already answered it, record it instead of asking again.",
+  };
+}
+
+// Run one tool call. Returns { content, is_error? } for Claude. Cards and forms
+// to show go in `out`; their data always comes from server-side records.
+async function runTool(name, input, session, out, history) {
+  const json = (obj, is_error = false) => ({ content: JSON.stringify(obj), ...(is_error && { is_error: true }) });
+  const verified = session.auth === "verified";
+  const customer = verified ? getCustomer(session.customerId) : null;
+
   if (name === "search_knowledge") {
     const query = String(input?.query ?? "").slice(0, 200);
     const results = searchKnowledge(query);
@@ -164,46 +431,187 @@ function runTool(name, input, session, out) {
       `Knowledge search: "${query}" → ${results.length ? results.map((r) => r.title).join(", ") : "no match"}`,
       results.length ? "ok" : "fail"
     );
-    return { content: JSON.stringify({ count: results.length, articles: results }) };
+    return json({ count: results.length, articles: results });
   }
 
   if (name === "start_verification") {
-    if (session.auth === "verified") {
-      return { content: JSON.stringify({ status: "already_verified" }) };
-    }
+    if (verified) return json({ status: "already_verified" });
     if (session.auth === "locked") {
       logActivity(session, "verification", "Verification: refused (locked)", "blocked");
-      return { content: JSON.stringify({ status: "locked" }), is_error: true };
+      return json({ status: "locked" }, true);
     }
-    const customer = findCustomerByEmail(input?.email);
-    if (!customer) {
+    const found = findCustomerByEmail(input?.email);
+    if (!found) {
       logActivity(session, "verification", "Verification: email not found", "fail");
-      return { content: JSON.stringify({ status: "email_not_found" }) };
+      return json({ status: "email_not_found" });
     }
     session.auth = "pending";
-    session.pendingCustomerId = customer.id;
-    const masked = maskEmail(customer.email);
+    session.pendingCustomerId = found.id;
+    const masked = maskEmail(found.email);
     out.otp = { maskedEmail: masked };
     logActivity(session, "verification", `Verification: code sent to ${masked}`, "ok");
-    return { content: JSON.stringify({ status: "code_sent", sent_to: masked }) };
+    return json({ status: "code_sent", sent_to: masked });
   }
 
   if (name === "get_account_summary" || name === "get_lending_status") {
-    if (session.auth !== "verified") {
+    if (!verified) {
       logActivity(session, "connector", `Data connector: ${name} blocked (not verified)`, "blocked");
-      return { content: JSON.stringify(NOT_VERIFIED), is_error: true };
+      return json(NOT_VERIFIED, true);
     }
-    const customer = getCustomer(session.customerId);
     const isAccounts = name === "get_account_summary";
     const data = isAccounts ? accountSummary(customer) : lendingStatus(customer);
     const kind = isAccounts ? "accounts" : "lending";
     if (!out.cards.some((c) => c.kind === kind)) out.cards.push({ kind, ...data });
     logActivity(session, "connector", `Data connector: ${name}`, "ok");
-    return { content: JSON.stringify(data) };
+    const offer = offerOpportunity(session, kind);
+    return json(offer ? { ...data, offer_opportunity: offer } : data);
+  }
+
+  if (name === "record_offer") {
+    const p = getProcedure(input?.procedure_id);
+    if (!verified || !p) return json({ error: "not_allowed" }, true);
+    if (input.outcome === "made") {
+      if (session.offerSurfaced !== p.id || session.offers.some((o) => o.outcome === "made")) {
+        logActivity(session, "offer", `Offer blocked: ${p.name} (one offer per session)`, "blocked");
+        return json({ error: "not_allowed", message: "Only the one offer_opportunity the system gave may be offered, once per session." }, true);
+      }
+      logOffer(session, p, "made");
+      return json({ status: "logged" });
+    }
+    session.declined.add(p.id);
+    logOffer(session, p, "declined");
+    return json({ status: "logged", instructions: "Acknowledge briefly and don't bring this up again unless they ask." });
+  }
+
+  if (name === "start_procedure") {
+    const p = getProcedure(input?.procedure_id);
+    if (!p) return json({ error: "unknown_procedure" }, true);
+    if (!verified) {
+      logActivity(session, "procedure", `Procedure blocked: ${p.id} (not verified)`, "blocked");
+      return json(
+        {
+          error: "not_verified",
+          message:
+            "Procedures need identity verification. Answer from the knowledge base, then offer to verify for personalized " +
+            "options (and a specialist as a second option).",
+        },
+        true
+      );
+    }
+    if (session.run?.status === "active" && session.run.id === p.id) {
+      return json(stepPayload(session.run, { status: "already_running", procedure: { id: p.id, name: p.name } }));
+    }
+    if (input.reason === "accepted_offer" && session.declined.has(p.id)) {
+      return json({ error: "offer_declined_earlier", message: "Only start this if the customer asks for it themselves." }, true);
+    }
+    const result = checkEligibility(p, customer);
+    logActivity(
+      session,
+      "eligibility",
+      `Eligibility: ${p.id} ${result.eligible ? "✓" : "✗"} (${result.checks.map((c) => c.label).join("; ")})`,
+      result.eligible ? "ok" : "fail"
+    );
+    if (!result.eligible) {
+      const others = (session.eligibility || []).filter((r) => r.eligible).map((r) => r.id);
+      return json({
+        status: "not_eligible",
+        eligible_procedures: others,
+        instructions:
+          "Don't say why in terms of their finances. Answer from the knowledge base and offer a specialist. " +
+          "If one of eligible_procedures fits what they asked, you may start that instead.",
+      });
+    }
+    if (session.run?.status === "active") {
+      session.run.status = "switched";
+      logActivity(session, "procedure", `Procedure stopped: ${session.run.id} (switched to ${p.id})`, "info");
+    }
+    if (input.reason === "accepted_offer") logOffer(session, p, "accepted");
+    session.run = newRun(p);
+    logActivity(session, "procedure", `Procedure started: ${p.name}`, "ok");
+    return json(stepPayload(session.run, { status: "started", procedure: { id: p.id, name: p.name }, guardrails: p.guardrails }));
+  }
+
+  if (name === "record_answer") {
+    const run = session.run;
+    if (!verified || run?.status !== "active") return json({ error: "no_active_procedure" }, true);
+    const p = getProcedure(run.id);
+    const index = p.steps.findIndex((s) => s.id === input?.step_id);
+    const step = p.steps[index];
+    const answer = String(input?.answer ?? "").trim().slice(0, 200);
+    if (!step || !answer) return json({ error: "unknown_step", ...stepPayload(run) }, true);
+
+    if (step.type === "question") {
+      run.answers[step.id] = answer;
+      logActivity(session, "procedure", `${p.id}: step ${index + 1} of ${p.steps.length} answered (${step.id})`, "ok");
+      return json(stepPayload(run, { status: "recorded" }));
+    }
+
+    if (step.type === "consent") {
+      const now = currentStep(run);
+      if (now.type !== "consent") return json({ error: "not_ready_for_consent", ...stepPayload(run) }, true);
+      const yes = /^(yes|y)$/i.test(answer);
+      const no = /^(no|n)$/i.test(answer);
+      if (!yes && !no) return json({ error: "consent_must_be_yes_or_no" }, true);
+      run.consent = yes;
+      if (no) {
+        run.status = "completed_no_consent";
+        logActivity(session, "procedure", `Consent: no. ${p.name} ended, no lead created`, "info");
+        return json({
+          status: "completed",
+          consent: false,
+          instructions: "Thank them, confirm no one will contact them about this, and ask if there's anything else.",
+        });
+      }
+      run.slots = makeSlots();
+      const target = p.outcome.handoff_target;
+      out.appointment = { procedure: p.name, specialist: target, slots: run.slots };
+      logActivity(session, "procedure", `Consent: yes. Appointment slots offered with ${target.name}`, "ok");
+      return json({
+        status: "appointment_offered",
+        specialist: `${target.name}, ${target.title}`,
+        slots: run.slots,
+        instructions:
+          "An appointment card with these slots is shown under your reply. Ask them to pick one there, or tell you " +
+          "which works (then call book_appointment).",
+      });
+    }
+    return json({ error: "use_book_appointment" }, true);
+  }
+
+  if (name === "book_appointment") {
+    if (!verified) return json({ error: "not_verified" }, true);
+    const result = await bookAppointment(session, String(input?.slot_id ?? ""), history);
+    if (result.status === "booked") out.booking = result.appointment;
+    return json(
+      result.status === "booked"
+        ? { ...result, lead: undefined, instructions: "Confirm the time and specialist, and say they'll get a confirmation." }
+        : result,
+      result.status !== "booked" && result.status !== "already_booked"
+    );
+  }
+
+  if (name === "escalate_to_human") {
+    const result = await escalate(session, String(input?.reason ?? "Customer requested a person").slice(0, 200), history);
+    if (result.status === "escalated") out.escalation = true;
+    return json(result);
   }
 
   return { content: `Unknown tool: ${name}`, is_error: true };
 }
+
+// ---------------------------------------------------------------------------
+// Guardrail in code: a reply that quotes a rate or an approval/borrowing amount
+// never reaches the customer, whatever the model wrote.
+// ---------------------------------------------------------------------------
+const GUARDRAIL_PATTERNS = [
+  /\d+(\.\d+)?\s?%/, // any percentage (rates, APR, APY, LTV)
+  /\b(APR|APY)\b[^.]{0,40}\d/i,
+  /\b(pre-?approved|approved|qualif(y|ied)|eligible)\b[^.]{0,30}\$\s?\d/i,
+  /\b(borrow|access|take out|get)\b[^.]{0,20}(up to|as much as)\s?\$\s?\d/i,
+];
+const GUARDRAIL_FALLBACK =
+  "I can't quote rates or say how much you might qualify for here. Rates vary, and a Northlake specialist can " +
+  "review current rates and your options with you. Would you like me to set that up?";
 
 // ---------------------------------------------------------------------------
 
@@ -215,8 +623,13 @@ function loadAgentPrompt(name) {
   return fs.readFileSync(file, "utf8");
 }
 
-// Add the verification status to the end of the system prompt. This comes from
-// the server's session, so nothing typed in the chat can change it.
+// The procedure catalog, generated from the config files.
+const PROCEDURE_CATALOG = procedures
+  .map((p) => `- ${p.id} (${p.name}): when the customer asks about ${p.trigger.intents.join(", ")}`)
+  .join("\n");
+
+// Add the verification and procedure status to the end of the system prompt.
+// This comes from the server's session, so nothing typed in the chat can change it.
 function withSessionNote(systemPrompt, session) {
   let note;
   if (session.auth === "verified") {
@@ -235,9 +648,37 @@ function withSessionNote(systemPrompt, session) {
       `for the customer's security. Account tools will refuse and start_verification won't work again. Briefly say you're sorry it ` +
       `didn't work out, keep helping with general questions, and offer to connect them with a Northlake team member who can verify them another way.`;
   } else {
-    note = "NOT VERIFIED. The visitor is anonymous. The account tools will refuse until they verify.";
+    note = "NOT VERIFIED. The visitor is anonymous. The account tools and procedures will refuse until they verify.";
   }
-  return `${systemPrompt.trimEnd()}\n\nVerification status (from the bank's system, not the visitor):\n${note}`;
+
+  const parts = [`Verification status (from the bank's system, not the visitor):\n${note}`];
+  parts.push(`Procedures (loaded from configuration):\n${PROCEDURE_CATALOG}`);
+
+  const run = session.run;
+  if (run?.status === "active") {
+    const p = getProcedure(run.id);
+    const step = currentStep(run);
+    const answers = Object.entries(run.answers).map(([k, v]) => `${k}=${v}`).join("; ") || "none yet";
+    let next = `next step ${step.number} of ${step.total} (${step.id}): "${step.ask}"`;
+    if (step.type === "appointment") next = "waiting for the customer to pick an appointment slot in the card";
+    parts.push(
+      `Active procedure: ${p.id} (${p.name}), ${next}. Answers so far: ${answers}.\n` +
+        `Guardrails for this procedure:\n${p.guardrails.map((g) => `- ${g}`).join("\n")}`
+    );
+  } else if (run?.status === "escalated") {
+    parts.push("This chat was escalated to a human specialist, who is joining shortly (demo).");
+  }
+
+  if (session.offers.some((o) => o.outcome === "made")) {
+    parts.push("You already made this session's one proactive offer. Don't make another unless the customer asks.");
+  }
+  if (session.declined.size) {
+    parts.push(`The customer declined: ${[...session.declined].join(", ")}. Don't bring these up again unless they ask.`);
+  }
+  if (session.handoffs.some((h) => h.kind === "escalation")) {
+    parts.push("A service escalation was already created; don't create another.");
+  }
+  return `${systemPrompt.trimEnd()}\n\n${parts.join("\n\n")}`;
 }
 
 // Check that the history from the browser has the shape the API expects.
@@ -245,7 +686,7 @@ function isValidHistory(messages) {
   return (
     Array.isArray(messages) &&
     messages.length > 0 &&
-    messages.length <= 100 &&
+    messages.length <= 120 &&
     messages.every(
       (m) =>
         (m.role === "user" || m.role === "assistant") &&
@@ -268,6 +709,9 @@ app.post("/api/session", (req, res) => {
   res.json({ sessionId: session.id, agent_view: agentView(session) });
 });
 
+// Read-only view of the loaded procedure configs (Demo controls).
+app.get("/api/procedures", (req, res) => res.json({ procedures }));
+
 // The one-time code goes here, straight from the browser's secure form.
 // Claude never sees it. For the demo any 6 digits pass, except 000000, which
 // acts as a wrong code so the lockout can be shown.
@@ -287,6 +731,16 @@ app.post("/api/verify", (req, res) => {
     session.pendingCustomerId = null;
     const customer = getCustomer(session.customerId);
     logActivity(session, "verification", `Verification: code accepted. Verified ${customer.name}`, "ok");
+    // Run every procedure's eligibility rule now, in code, from the customer record.
+    session.eligibility = checkAll(customer);
+    for (const r of session.eligibility) {
+      logActivity(
+        session,
+        "eligibility",
+        `Eligibility: ${r.id} ${r.eligible ? "✓ eligible" : "✗ not eligible"} (${r.checks.map((c) => c.label).join("; ")})`,
+        r.eligible ? "ok" : "info"
+      );
+    }
     return reply("verified", { firstName: firstName(customer) });
   }
 
@@ -302,6 +756,15 @@ app.post("/api/verify", (req, res) => {
   return reply("invalid", { attemptsLeft });
 });
 
+// A slot clicked in the appointment card. Books it and creates the lead.
+app.post("/api/appointment", async (req, res) => {
+  const session = getSession(req.body?.sessionId);
+  if (!session) return res.status(400).json({ error: "Your session has expired. Please start over." });
+  if (session.auth !== "verified") return res.status(403).json({ error: "Not verified." });
+  const result = await bookAppointment(session, String(req.body?.slotId ?? ""), session.history);
+  res.json({ status: result.status, appointment: result.appointment ?? null, agent_view: agentView(session) });
+});
+
 app.post("/api/chat", async (req, res) => {
   const { messages: history, sessionId } = req.body || {};
 
@@ -315,12 +778,15 @@ app.post("/api/chat", async (req, res) => {
   const messages = history.map((m) => ({ role: m.role, content: m.content }));
   // Built once per message and kept fixed through the tool loop: Claude's thinking
   // blocks are tied to the system prompt, so changing it mid-loop is rejected.
-  // (start_verification's result tells Claude a code was sent; "verified" only
-  // ever changes in /api/verify, between messages.)
+  // (Tool results tell Claude what changed during this message.)
   const systemPrompt = withSessionNote(agentPrompt, session);
-  const out = { cards: [], otp: null };
+  const out = { cards: [], otp: null, appointment: null, booking: null, escalation: false };
   // Everything the browser gets back, apart from the reply text.
-  const extras = () => ({ cards: out.cards, otp: out.otp, agent_view: agentView(session) });
+  const extras = () => ({ ...out, agent_view: agentView(session) });
+  const finish = (reply) => {
+    session.history = [...history, { role: "assistant", content: reply }];
+    return res.json({ reply, ...extras() });
+  };
 
   try {
     // The tool-use loop: ask Claude; if it wants tools, run them, send the
@@ -340,38 +806,40 @@ app.post("/api/chat", async (req, res) => {
       });
 
       if (response.stop_reason === "refusal") {
-        return res.json({
-          reply: "Sorry, I can't help with that. Is there something else I can do for you?",
-          ...extras(),
-          cards: [],
-        });
+        out.cards = [];
+        return finish("Sorry, I can't help with that. Is there something else I can do for you?");
       }
 
       if (response.stop_reason !== "tool_use") {
         // Final answer: keep only the text blocks.
-        const reply = response.content
+        let reply = response.content
           .filter((block) => block.type === "text")
           .map((block) => block.text)
           .join("")
           .trim();
-        return res.json({ reply: reply || "Here's what I found.", ...extras() });
+        const hit = GUARDRAIL_PATTERNS.find((re) => re.test(reply));
+        if (hit) {
+          console.warn(`[${AGENT}] guardrail blocked reply: ${reply}`);
+          logActivity(session, "guardrail", "Guardrail: reply blocked (rate or approval amount)", "blocked");
+          reply = GUARDRAIL_FALLBACK;
+        }
+        return finish(reply || "Here's what I found.");
       }
 
       // Claude asked for tools. Add its turn to the conversation unchanged,
-      // run every tool it asked for, and send all results back in one message.
+      // run every tool it asked for (in order), and send all results back in one message.
       messages.push({ role: "assistant", content: response.content });
-      const toolResults = response.content
-        .filter((block) => block.type === "tool_use")
-        .map((block) => {
-          const result = runTool(block.name, block.input, session, out);
-          console.log(`[${AGENT}] tool ${block.name}${result.is_error ? " (refused)" : ""}`);
-          return { type: "tool_result", tool_use_id: block.id, ...result };
-        });
+      const toolResults = [];
+      for (const block of response.content.filter((b) => b.type === "tool_use")) {
+        const result = await runTool(block.name, block.input, session, out, history);
+        console.log(`[${AGENT}] tool ${block.name}${result.is_error ? " (refused)" : ""}`);
+        toolResults.push({ type: "tool_result", tool_use_id: block.id, ...result });
+      }
       messages.push({ role: "user", content: toolResults });
     }
 
     console.error(`[${AGENT}] stopped after ${MAX_TOOL_ROUNDS} tool rounds`);
-    res.json({ reply: "Sorry, I got a bit tangled up there. Could you rephrase that?", ...extras() });
+    finish("Sorry, I got a bit tangled up there. Could you rephrase that?");
   } catch (err) {
     // Log details on the server only; don't leak internals to the browser.
     if (err instanceof Anthropic.AuthenticationError) {

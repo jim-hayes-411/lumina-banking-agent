@@ -1,0 +1,33 @@
+{
+  "id": "refi_external",
+  "name": "Refinance & consolidation",
+  "product_interest": "Mortgage refinance / Auto loan consolidation",
+  "trigger": {
+    "intents": ["refinance", "refinancing", "move my mortgage", "consolidate loans", "lower my payments", "auto loan consolidation"],
+    "eligibility": {
+      "description": "Mortgage held with another lender",
+      "all": [{ "type": "mortgage_status", "equals": "other_lender" }]
+    },
+    "proactive": {
+      "after": ["lending"],
+      "offer": "Since your mortgage is with another lender, a Northlake specialist could look at whether refinancing or consolidating with us makes sense. Would you like to hear more?"
+    }
+  },
+  "steps": [
+    { "id": "interest", "type": "question", "ask": "Are you more interested in refinancing your current mortgage with Northlake, consolidating your auto loan, or both?", "options": ["Refinance mortgage", "Consolidate auto loan", "Both"] },
+    { "id": "timeline", "type": "question", "ask": "What timeline are you thinking about?", "options": ["Within 1 month", "1–3 months", "3–6 months", "Just exploring"] },
+    { "id": "preferred_contact", "type": "question", "ask": "How would you prefer a specialist reach you?", "options": ["Phone", "Email", "Video call"] },
+    { "id": "consent", "type": "consent", "ask": "May a Northlake specialist contact you about this?" },
+    { "id": "appointment", "type": "appointment", "ask": "Pick a time for a call in the appointment card." }
+  ],
+  "guardrails": [
+    "Never quote interest rates, APRs or savings estimates.",
+    "Never say how much they could save, borrow or qualify for. A loan officer can review their options.",
+    "Never approve, pre-approve or promise credit.",
+    "Never ask for an SSN, income documents or full account numbers, including for the other lender's mortgage."
+  ],
+  "outcome": {
+    "lead_type": "Refinance / consolidation lead",
+    "handoff_target": { "name": "Maria Chen", "title": "Mortgage Loan Officer", "credential": "NMLS #000000", "team": "Mortgage Lending" }
+  }
+}

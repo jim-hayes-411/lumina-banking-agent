@@ -1,0 +1,33 @@
+{
+  "id": "deposit_growth",
+  "name": "Deposit growth (CDs & high-yield savings)",
+  "product_interest": "CD / High-Yield Savings",
+  "trigger": {
+    "intents": ["CD", "certificate of deposit", "savings rates", "high-yield savings", "earn more on my savings", "where to put my savings"],
+    "eligibility": {
+      "description": "Savings balance over $50,000",
+      "all": [{ "type": "savings_balance", "min": 50000 }]
+    },
+    "proactive": {
+      "after": ["accounts"],
+      "offer": "You have a healthy savings balance. Would you like to hear about CD options?"
+    }
+  },
+  "steps": [
+    { "id": "amount_considering", "type": "question", "ask": "Roughly how much are you thinking of putting toward this?", "options": ["Under $25K", "$25K–$50K", "$50K–$100K", "Over $100K"] },
+    { "id": "term_preference", "type": "question", "ask": "Do you have a term in mind?", "options": ["6 months", "12 months", "24 months", "Flexible"] },
+    { "id": "access_needed", "type": "question", "ask": "Will you need access to these funds before then?", "options": ["Yes", "No", "Not sure"] },
+    { "id": "preferred_contact", "type": "question", "ask": "How would you prefer a banker reach you?", "options": ["Phone", "Email", "Video call", "In branch"] },
+    { "id": "consent", "type": "consent", "ask": "May a Northlake specialist contact you about this?" },
+    { "id": "appointment", "type": "appointment", "ask": "Pick a time in the appointment card." }
+  ],
+  "guardrails": [
+    "Never quote interest rates or APYs, even as examples. Say rates vary and a banker can share current rates.",
+    "Don't give investment or tax advice, or say which option is best for them.",
+    "Never ask for an SSN or full account numbers."
+  ],
+  "outcome": {
+    "lead_type": "Deposit growth lead",
+    "handoff_target": { "name": "Jordan Park", "title": "Personal Banker", "credential": null, "team": "Personal Banking" }
+  }
+}

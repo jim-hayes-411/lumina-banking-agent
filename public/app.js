@@ -4,14 +4,23 @@
 //   POST /api/chat     send the conversation; Lumina replies, maybe with cards
 //   POST /api/verify   the one-time code, straight from the secure form.
 //                      It never goes into the chat history, so Lumina never sees it.
+//   POST /api/appointment  a slot clicked in the appointment card
+//   GET  /api/procedures   the procedure configs (Demo controls)
 
 const GREETING = "Hi, I'm Lumina, Northlake Bank's virtual assistant. What can I help you with today?";
 const QUICK_REPLIES = ["Check my balance", "Mortgage & home equity", "Questions about an account"];
 
-// Hidden messages that tell Lumina what happened in the secure code form.
-// (The server's verification status is what actually unlocks the account tools.)
+// Hidden messages that tell Lumina what happened in the secure forms.
+// (The server's session state is what actually unlocks anything.)
 const VERIFIED_NOTE = "(I entered the code in the secure form.)";
 const LOCKED_NOTE = "(The secure form says verification is locked.)";
+const bookedNote = (label) => `(I booked ${label} in the appointment card.)`;
+
+const PERSONAS = [
+  ["dana.morgan@example.com", "Homeowner → HELOC / refi"],
+  ["sam.rivera@example.com", "Renter, big savings → CD, mortgage pre-qual"],
+  ["chris.lee@example.com", "Auto loan, mortgage elsewhere → refi"],
+];
 
 const messagesEl = document.getElementById("messages");
 const form = document.getElementById("chat-form");
@@ -23,6 +32,11 @@ const profileEl = document.getElementById("profile");
 const activityEl = document.getElementById("activity");
 const securePillEl = document.getElementById("secure-pill");
 const btsCheckbox = document.getElementById("bts-checkbox");
+const eligibilityEl = document.getElementById("eligibility");
+const procedureEl = document.getElementById("procedure");
+const handoffsEl = document.getElementById("handoffs");
+const procDialog = document.getElementById("proc-dialog");
+const procListEl = document.getElementById("proc-list");
 
 // ---- Conversation state (all reset by "Start over") ----
 let sessionId = null;
@@ -153,6 +167,9 @@ async function sendToAgent() {
     addBubble(data.reply, "assistant");
     for (const card of data.cards || []) addDataCard(card);
     if (data.otp) addOtpCard(data.otp);
+    if (data.appointment) addAppointmentCard(data.appointment);
+    if (data.booking) markBooked(data.booking); // booked by telling Lumina instead of clicking
+    if (data.escalation) addBubble("Connecting you to a Northlake specialist… (demo)", "system");
     renderAgentView(data.agent_view);
   } catch (err) {
     if (myConversation !== conversationId) return;
@@ -262,6 +279,78 @@ function setOtpStatus(node, text, kind) {
 }
 
 // ---------------------------------------------------------------------------
+// Appointment card: shown after the customer consents to a specialist follow-up.
+// ---------------------------------------------------------------------------
+
+function addAppointmentCard({ procedure, specialist, slots }) {
+  const card = el("div", "card appt-card");
+  card.append(el("div", "card-eyebrow", `📅 Book a call · ${procedure}`));
+  const who = el("div", "appt-who");
+  who.append(el("div", "appt-avatar", specialist.name.split(" ").map((w) => w[0]).join("")));
+  const text = el("div");
+  text.append(
+    el("div", "card-title", specialist.name),
+    el("div", "card-sub", [specialist.title, specialist.credential].filter(Boolean).join(" · "))
+  );
+  who.append(text);
+  card.append(who);
+
+  const list = el("div", "slots");
+  for (const slot of slots) {
+    const btn = el("button", "slot-btn", slot.label);
+    btn.type = "button";
+    btn.dataset.slotId = slot.slot_id;
+    btn.addEventListener("click", () => pickSlot(card, slot));
+    list.append(btn);
+  }
+  const status = el("div", "otp-status");
+  status.setAttribute("aria-live", "polite");
+  card.append(list, status);
+  messagesEl.appendChild(card);
+  scrollToBottom();
+}
+
+async function pickSlot(card, slot) {
+  const myConversation = conversationId;
+  card.querySelectorAll(".slot-btn").forEach((b) => (b.disabled = true));
+  // Booking also writes the specialist's summary, which takes a few seconds.
+  setOtpStatus(card.querySelector(".otp-status"), `Booking ${slot.label}…`, "warn");
+  setInputEnabled(false, "Booking your appointment…");
+  try {
+    const data = await postJson("/api/appointment", { sessionId, slotId: slot.slot_id });
+    if (myConversation !== conversationId) return;
+    setInputEnabled(true);
+    renderAgentView(data.agent_view);
+    if (data.status === "booked" || data.status === "already_booked") {
+      markBooked(data.appointment);
+      if (data.status === "booked") {
+        history.push({ role: "user", content: bookedNote(slot.label) });
+        sendToAgent();
+      }
+    } else {
+      setOtpStatus(card.querySelector(".otp-status"), "That time isn't available any more. Ask Lumina for help.", "warn");
+    }
+  } catch (err) {
+    if (myConversation !== conversationId) return;
+    setInputEnabled(true);
+    setOtpStatus(card.querySelector(".otp-status"), err.message, "error");
+    card.querySelectorAll(".slot-btn").forEach((b) => (b.disabled = false));
+  }
+}
+
+// Show the booked slot on the newest appointment card.
+function markBooked(appointment) {
+  const card = [...messagesEl.querySelectorAll(".appt-card")].at(-1);
+  if (!card || !appointment) return;
+  card.classList.add("done");
+  card.querySelectorAll(".slot-btn").forEach((b) => {
+    b.disabled = true;
+    b.classList.toggle("picked", b.dataset.slotId === appointment.slot_id);
+  });
+  setOtpStatus(card.querySelector(".otp-status"), `✓ Confirmed: ${appointment.label}`, "ok");
+}
+
+// ---------------------------------------------------------------------------
 // Data connector cards. All values come from the bank's records (via the
 // server), never from Lumina's text. Only the last 4 digits are ever shown.
 // ---------------------------------------------------------------------------
@@ -365,6 +454,10 @@ function renderAgentView(view) {
   }
   lastAuth = view.auth;
 
+  renderEligibility(view.eligibility);
+  renderProcedure(view.procedure, view.offers);
+  renderHandoffs(view.handoffs);
+
   // Activity: redraw, flashing the lines that are new since last time.
   activityEl.replaceChildren();
   view.activity.forEach((item, i) => {
@@ -379,7 +472,168 @@ function renderAgentView(view) {
     if (i >= shownActivity) flash(li);
   });
   shownActivity = view.activity.length;
-  activityEl.parentElement.scrollTop = activityEl.parentElement.scrollHeight;
+  activityEl.scrollTop = activityEl.scrollHeight;
+}
+
+function renderEligibility(results) {
+  eligibilityEl.replaceChildren();
+  if (!results) {
+    eligibilityEl.append(el("li", "placeholder", "Checked after verification."));
+    return;
+  }
+  for (const r of results) {
+    const li = el("li", `elig-item ${r.eligible ? "yes" : "no"}`);
+    const head = el("div", "elig-head");
+    head.append(el("span", "elig-icon", r.eligible ? "✓" : "✗"), el("span", "elig-name", r.id));
+    li.append(head, el("div", "elig-detail", r.checks.map((c) => c.label).join(" · ")));
+    eligibilityEl.append(li);
+  }
+}
+
+const RUN_STATUS = {
+  active: "In progress",
+  completed: "Completed",
+  completed_no_consent: "Ended: no consent",
+  escalated: "Escalated to a person",
+  switched: "Stopped",
+};
+let lastProcedureKey = "";
+
+function renderProcedure(proc, offers) {
+  procedureEl.replaceChildren();
+  if (offers?.length) {
+    const list = el("div", "offers");
+    for (const o of offers) list.append(el("span", `offer-chip ${o.outcome}`, `Offer ${o.outcome}: ${o.procedure}`));
+    procedureEl.append(list);
+  }
+  if (!proc) {
+    procedureEl.append(el("div", "placeholder", "No procedure running."));
+    return;
+  }
+  const box = el("div", "proc-box");
+  const head = el("div", "proc-head");
+  head.append(el("span", "proc-name", proc.name), el("span", `proc-status ${proc.status}`, RUN_STATUS[proc.status] || proc.status));
+  box.append(head);
+  const stepText = proc.step
+    ? `${proc.id}: step ${proc.step.number} of ${proc.step.total} (${proc.step.id})`
+    : `${proc.id}: ${proc.status === "completed" ? `all ${proc.total} steps done` : "stopped"}`;
+  box.append(el("div", "proc-step", stepText));
+  const bar = el("div", "proc-bar");
+  const done = proc.step ? proc.step.number - 1 : proc.status === "completed" ? proc.total : proc.step?.number ?? 0;
+  const fill = el("div", "proc-fill");
+  fill.style.width = `${Math.round((done / proc.total) * 100)}%`;
+  bar.append(fill);
+  box.append(bar);
+
+  const dl = el("dl", "profile");
+  const rows = Object.entries(proc.answers);
+  if (proc.consent !== null) rows.push(["consent", proc.consent ? "yes" : "no"]);
+  if (proc.appointment) rows.push(["appointment", proc.appointment.label]);
+  for (const [k, v] of rows) {
+    const row = el("div", "profile-row");
+    row.append(el("dt", null, k), el("dd", null, v));
+    dl.append(row);
+  }
+  box.append(dl);
+  procedureEl.append(box);
+
+  const key = `${proc.id}:${proc.status}:${proc.step?.number}`;
+  if (key !== lastProcedureKey) flash(box);
+  lastProcedureKey = key;
+}
+
+const openJson = new Set(); // handoff cards whose JSON is expanded (by index)
+let shownHandoffs = 0;
+
+function renderHandoffs(handoffs) {
+  handoffsEl.replaceChildren();
+  if (!handoffs?.length) {
+    handoffsEl.append(el("div", "placeholder", "No lead or handoff yet."));
+    shownHandoffs = 0;
+    return;
+  }
+  handoffs.forEach(({ kind, data }, i) => {
+    const card = el("div", `handoff-card ${kind}`);
+    if (kind === "lead") {
+      card.append(el("div", "handoff-type", "Salesforce Lead"));
+      card.append(el("div", "handoff-title", `${data.FirstName} ${data.LastName} · ${data.Product_Interest__c}`));
+      const meta = [
+        `Status: ${data.Status}`,
+        `Consent: ${data.Contact_Consent__c ? "yes" : "no"}`,
+        data.Appointment__c && `Appointment: ${data.Appointment__c.Label} with ${data.Appointment__c.Specialist}`,
+        data.Preferred_Contact__c && `Contact: ${data.Preferred_Contact__c}`,
+      ];
+      for (const m of meta.filter(Boolean)) card.append(el("div", "handoff-meta", m));
+    } else {
+      card.append(el("div", "handoff-type", "Service escalation"));
+      card.append(el("div", "handoff-title", `${data.Customer__c} · ${data.Verified__c ? "✓ verified" : "not verified"}`));
+      card.append(el("div", "handoff-meta", `Status: ${data.Status}`));
+      if (data.Active_Procedure__c) {
+        card.append(el("div", "handoff-meta", `Mid-procedure: ${data.Active_Procedure__c.procedure} (at ${data.Active_Procedure__c.step ?? "end"})`));
+      }
+    }
+    card.append(el("div", "handoff-desc", data.Description));
+
+    const toggle = el("button", "link-btn dark", openJson.has(i) ? "Hide JSON" : "View JSON");
+    toggle.type = "button";
+    const pre = el("pre", "handoff-json", JSON.stringify(data, null, 2));
+    pre.hidden = !openJson.has(i);
+    toggle.addEventListener("click", () => {
+      pre.hidden = !pre.hidden;
+      toggle.textContent = pre.hidden ? "View JSON" : "Hide JSON";
+      if (pre.hidden) openJson.delete(i);
+      else openJson.add(i);
+    });
+    card.append(toggle, pre);
+    handoffsEl.append(card);
+    if (i >= shownHandoffs) flash(card);
+  });
+  shownHandoffs = handoffs.length;
+}
+
+// ---------------------------------------------------------------------------
+// Demo controls
+// ---------------------------------------------------------------------------
+
+function renderPersonas() {
+  const ul = document.getElementById("personas");
+  for (const [email, note] of PERSONAS) {
+    const li = el("li");
+    const btn = el("button", "persona-email", email);
+    btn.type = "button";
+    btn.title = "Put this email in the message box";
+    btn.addEventListener("click", () => {
+      input.value = email;
+      input.focus();
+    });
+    li.append(btn, el("span", "persona-note", note));
+    ul.append(li);
+  }
+}
+
+async function showProcedures() {
+  procListEl.replaceChildren(el("div", "placeholder", "Loading…"));
+  procDialog.showModal();
+  try {
+    const res = await fetch("/api/procedures");
+    const { procedures } = await res.json();
+    procListEl.replaceChildren();
+    for (const p of procedures) {
+      const item = el("details", "proc-item");
+      const summary = el("summary");
+      summary.append(el("strong", null, p.id), el("span", null, ` · ${p.name}`));
+      const info = el("div", "proc-info");
+      info.append(
+        el("div", null, `Eligibility: ${p.trigger.eligibility.description}`),
+        el("div", null, `Steps: ${p.steps.map((s) => s.id).join(" → ")}`),
+        el("div", null, `Handoff: ${p.outcome.handoff_target.name}, ${p.outcome.handoff_target.title}`)
+      );
+      item.append(summary, info, el("pre", "handoff-json", JSON.stringify(p, null, 2)));
+      procListEl.append(item);
+    }
+  } catch (err) {
+    procListEl.replaceChildren(el("div", "placeholder", `Couldn't load procedures: ${err.message}`));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -394,19 +648,28 @@ form.addEventListener("submit", (event) => {
   sendUserMessage(text);
 });
 
-// "Start over": new server session, clear everything, greet again.
-document.getElementById("start-over").addEventListener("click", () => {
+// "Start over" / "New session": a brand-new server session (auth, procedure,
+// offers and handoffs all start fresh), cleared chat and panel, greeting again.
+function newSession() {
   conversationId++;
   sessionId = null;
   history = [];
   lastAuth = null;
   shownActivity = 0;
+  lastProcedureKey = "";
+  openJson.clear();
+  shownHandoffs = 0;
   messagesEl.replaceChildren();
   activityEl.replaceChildren();
   startChat();
-});
+}
+document.getElementById("start-over").addEventListener("click", newSession);
+document.getElementById("new-session").addEventListener("click", newSession);
+document.getElementById("show-procedures").addEventListener("click", showProcedures);
+document.getElementById("close-procedures").addEventListener("click", () => procDialog.close());
 
 // "Agent view" toggle: show or hide the panel. It stays as set across Start over.
 btsCheckbox.addEventListener("change", () => (panelEl.hidden = !btsCheckbox.checked));
 
+renderPersonas();
 startChat();
