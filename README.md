@@ -1,102 +1,134 @@
-# bank-agent
-# Northlake Bank: AI Agent Demo (Lumina)
+# Lumina: AI Banking Agent Demo (Northlake Bank)
 
-A working prototype of a banking AI agent in a web chat window. It follows the pattern
-modern AI customer agents use in financial services: answer from approved knowledge,
-verify identity before anything personal, use data connectors to answer about the
-customer's own accounts, then run configured procedures that turn conversations into
-qualified, context-rich leads for specialists.
+Lumina is a consumer banking AI agent for a fictional bank, Northlake Bank. It takes a website
+visitor through the full journey: answering FAQs anonymously from an approved knowledge base,
+verifying identity with a one-time passcode, pulling live account data through data connectors,
+running configurable sales procedures (home equity, mortgage pre-qualification, refinancing, CDs),
+and ending with a context-rich, Salesforce-style lead handed to a human specialist. A live
+"Agent view" panel shows what the agent is doing behind the conversation at every step.
 
 ## What it demonstrates
 
-- **Anonymous FAQ tier**: Lumina answers general questions (hours, routing number, Zelle,
-  disputes, lost cards, overdraft, products) only from `data/knowledge.json` via a
-  `search_knowledge` tool. If the answer isn't there, Lumina says so and offers a person.
-- **Identity verification (mock one-time code)**: account questions trigger a request for
-  the email on file and a `start_verification` tool call. A secure code form appears in the
-  chat. The code goes straight to `POST /api/verify` and never enters the conversation, so
-  the LLM never sees it. Three wrong codes lock verification for the chat.
-- **Verification enforced in code**: auth state lives in a server-side session. The data
-  connector tools refuse unless that session is verified, whatever the conversation says.
-  The verification status shown to the LLM comes from the server, not the chat.
-- **Data connectors**: `get_account_summary` (checking/savings) and `get_lending_status`
-  (mortgage and loans) render as cards built from the bank's records, never from LLM text.
-  Last 4 digits only.
-- **Procedures as configuration**: each procedure is a JSON file in `/procedures` with its
-  trigger intents, eligibility rule, ordered steps, guardrails and outcome (lead type and
-  handoff target). Lumina runs the active procedure one step at a time; the server tracks
-  the current step. Add or change a procedure without touching the prompt or the code.
-- **Eligibility computed in code**: rules like "(home value × 0.80) − mortgage balance >
-  $50K" are evaluated by the server from customer records at verification, never by the LLM.
-- **Reactive and proactive triggers**: asking about mortgages, equity, refinancing or CDs
-  starts the matching procedure (after verification). After a data card, Lumina may make
-  one soft offer if the customer is eligible. The server allows one per session, and a
-  declined offer is never repeated.
-- **Consent, appointment, lead**: every procedure ends with an explicit consent question.
-  Yes → a mock appointment card with a fictional specialist → a Salesforce-style Lead (with an
-  AI-written summary and the full transcript) in the Agent view and in `data/leads.json`.
-- **Human escalation**: "talk to a person" at any point creates a service-escalation
-  handoff with a summary, verified status, procedure progress and the transcript.
-- **Guardrails in code as well as the prompt**: a reply that quotes a rate, an approval or a
-  borrowing amount is replaced before it reaches the customer, and the block is logged.
-- **Agent view panel**: identity state, customer profile, eligibility results, active
-  procedure and step, offers made/declined/accepted, the lead or escalation, and an activity
-  log of every step. **Demo controls** at the bottom: new session, test emails, and a
-  read-only view of the procedure configs.
+- **Knowledge-first answers.** General questions (hours, routing number, Zelle limits, disputes,
+  lost cards, products) are answered only from `data/knowledge.json` via a search tool. If the
+  answer isn't there, Lumina says so and offers a person instead of guessing.
+- **OTP identity verification, enforced in code.** Account questions trigger a mock one-time
+  passcode. The code goes from a secure form straight to the server and never enters the LLM
+  conversation. Auth lives in a server-side session, so no prompt can talk the agent into
+  sharing data. Three wrong codes lock the chat.
+- **Data connectors.** `get_account_summary` and `get_lending_status` return account and loan
+  data as cards built from bank records, not LLM text. Last 4 digits only.
+- **Procedures as JSON config.** Each sales procedure is a file in `/procedures` with trigger
+  intents, an eligibility rule, ordered steps, guardrails and an outcome (lead type + handoff
+  target). The business logic lives in config, not in the prompt.
+- **Server-side eligibility rules.** For example, *(home value × 0.80) − mortgage balance > $50K*
+  is evaluated in code from customer records, never by the LLM.
+- **One offer per session.** After showing account data, Lumina may make one soft, relevant offer
+  if the customer is eligible. The server enforces the limit, and a declined offer is never repeated.
+- **Consent capture.** Every procedure ends with an explicit "May a Northlake specialist contact
+  you about this?" Only a recorded yes creates a lead.
+- **Appointment booking.** A mock scheduling card with a fictional specialist and three time slots.
+- **Context-rich handoff.** A Salesforce Lead-shaped object with qualification answers, consent,
+  appointment, an AI-written summary for the specialist and the full transcript. It's shown in
+  the Agent view and appended to `data/leads.json`.
+- **Human escalation.** "Talk to a person" at any point creates a service-escalation case with a
+  summary, verified status, procedure progress and the transcript.
+- **Code-level guardrail filter.** Beyond the prompt, any reply that quotes an interest rate, an
+  approval amount or a borrowing amount is blocked before it reaches the customer, and the block
+  is logged.
+- **Agent view audit trail.** Identity state, customer profile, eligibility results, active
+  procedure and step, offers made, declined or accepted, the lead or escalation, and a
+  timestamped log of every knowledge search, verification step and connector call (including
+  blocked ones).
 
-## How it works
+## Demo script
 
-```mermaid
-flowchart LR
-    A[Browser chat window] -->|messages| B[Node.js / Express server]
-    A -->|one-time code, bypasses LLM| V[/api/verify/]
-    A -->|appointment slot| AP[/api/appointment/]
-    V --> S[(Session: auth, procedure, offers)]
-    AP --> S
-    B -->|system prompt + session status + tools| C[Claude API]
-    C -->|tool calls| B
-    B -->|search| K[(Knowledge base)]
-    B -->|only if session verified| D[(Customer records)]
-    P[(procedures/*.json)] -->|steps, eligibility rules, guardrails| B
-    B -->|consented lead| L[(data/leads.json)]
-    B -->|reply, cards, Agent view| A
+Any 6-digit code verifies, except `000000`, which counts as a wrong code so you can demo the
+lockout. Test emails are also listed under **Demo controls** in the Agent view.
+
+| Persona | Email | Try this | What it shows |
+|---|---|---|---|
+| **Dana Morgan**, homeowner | `dana.morgan@example.com` | "Can you show me my mortgage details?" → verify → accept the home equity offer | Proactive offer from eligibility (est. equity > $50K), the `heloc_refi` procedure, consent, appointment with a loan officer, lead handoff |
+| **Sam Rivera**, renter with large savings | `sam.rivera@example.com` | "What are my balances?" → decline the CD offer → "I'm thinking about buying a home" | One-offer-per-session and decline handling, then a reactive `mortgage_prequal` procedure to a completed lead |
+| **Chris Lee**, auto loan, mortgage elsewhere | `chris.lee@example.com` | "I'd like to look into refinancing" | Verify-first for personalized options, the `refi_external` procedure, lead handoff |
+
+Also try:
+- Asking about Zelle limits or HELOCs **without** verifying. You get knowledge-base answers and an offer to verify.
+- Talking Lumina into showing a balance before verifying, or pushing for a rate or approval amount.
+- Saying "talk to a person" mid-procedure to see the escalation.
+
+## Architecture
+
+```
+┌──────────────┐  messages   ┌────────────────────────────┐  prompt + tools  ┌───────────┐
+│   Browser    │ ──────────▶ │     Node.js / Express      │ ───────────────▶ │  Claude   │
+│  chat + UI   │ ◀────────── │                            │ ◀─────────────── │   (LLM)   │
+│  Agent view  │  reply,     │  sessions (auth, offers,   │    tool calls    └───────────┘
+└──────┬───────┘  cards,     │  procedure step)           │
+       │          agent view │  tool runner + guardrails  │
+       │ OTP code,           └──────┬──────────┬──────────┘
+       │ slot pick                  │          │
+       └──(bypasses the LLM)──▶     ▼          ▼
+                        ┌────────────────┐  ┌──────────────────────┐
+                        │ data/          │  │ procedures/*.json    │
+                        │ knowledge.json │  │ triggers, eligibility│
+                        │ customers.json │  │ steps, guardrails,   │
+                        │ leads.json     │  │ outcome              │
+                        └────────────────┘  └──────────────────────┘
 ```
 
-## Try it
-
-| Email | Persona |
-|---|---|
-| `dana.morgan@example.com` | Homeowner, Northlake mortgage, healthy equity → `heloc_refi` |
-| `sam.rivera@example.com` | Renter, large idle savings balance, no loans → `deposit_growth`, `mortgage_prequal` |
-| `chris.lee@example.com` | Auto loan with Northlake, mortgage elsewhere → `refi_external` |
-
-Demo paths: Dana asks to see her mortgage, then accepts the home equity offer. Sam checks
-balances, declines the CD offer, then says he's thinking about buying a home. Chris asks
-about refinancing. Say "talk to a person" at any point to see an escalation.
-
-Any 6 digits verify, except `000000`, which counts as a wrong code so you can demo the lockout.
-
-## Project structure
+- **The LLM decides what to say and which tool to call. The server decides what's allowed.**
+  Verification, eligibility, the current procedure step, the one-offer limit and the guardrail
+  filter all run in server code.
+- The browser never sees the API key. The one-time code and the appointment choice go to their own
+  endpoints, so they never pass through the LLM.
 
 ```
 agents/lumina.md  Lumina's system prompt (persona, flow, guardrails)
-procedures/       One JSON config per procedure (triggers, eligibility, steps, outcome)
-data/             Knowledge base and fictional customer records (leads.json is written here)
-public/           Chat window UI and Agent view
+procedures/       One JSON config per procedure
+data/             Knowledge base and fictional customers (leads.json is written here)
+public/           Chat window, cards and Agent view (vanilla HTML/CSS/JS)
 bank-data.js      Knowledge search and customer lookups
-procedures.js     Loads procedures, evaluates eligibility rules, tracks steps, builds leads
-server.js         Server, sessions, verification, Claude API calls, tools
+procedures.js     Procedure loader, eligibility rules, step tracking, lead builder
+server.js         Express server, sessions, verification, tool loop, guardrails
 ```
 
-## Run it locally
+**Stack:** Node.js, Express, Anthropic Claude API (tool use), vanilla HTML/CSS/JS. No database:
+sessions are in memory.
 
-1. Run `npm install`
-2. Copy `.env.example` to `.env` and add your Anthropic API key
-3. Run `npm start` and open http://localhost:3001
+## Setup
 
-## Roadmap
+Requires Node.js 20+ and an Anthropic API key.
 
-- Real CRM integration (Salesforce Lead and Case objects are mocked today)
-- Live handoff into an agent desk instead of the demo "connecting" message
+```bash
+git clone https://github.com/jim-hayes-411/lumina-banking-agent.git
+cd lumina-banking-agent
+npm install
+cp .env.example .env        # then edit .env and add your ANTHROPIC_API_KEY
+npm start
+```
 
-*Northlake Bank, its customers and all data are fictional. The routing number is a placeholder.*
+Open **http://localhost:3001**.
+
+## Screenshots
+
+<!-- Replace these placeholders with images, e.g. ![Alt text](docs/screenshot-name.png) -->
+
+- _Screenshot: anonymous FAQ answer + quick replies_
+- _Screenshot: secure OTP card and verified Agent view_
+- _Screenshot: lending card with proactive home equity offer_
+- _Screenshot: procedure in progress (step tracking in the Agent view)_
+- _Screenshot: appointment card + Salesforce-style lead with View JSON_
+- _Screenshot: human escalation card_
+
+## Disclaimer
+
+Northlake Bank, Lumina, the specialists and all customer data are **fictional**. The routing
+number is a placeholder. Authentication is **mocked**: no codes are sent and any 6-digit code
+works. This is a portfolio demo, **not production banking software**, and it isn't affiliated
+with any real bank or CRM vendor.
+
+---
+
+Built by Jim Hayes with AI-assisted development (Claude Code) ·
+[linkedin.com/in/jim-hayes-4108129](https://www.linkedin.com/in/jim-hayes-4108129)
