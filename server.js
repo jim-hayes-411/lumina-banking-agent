@@ -28,9 +28,9 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AGENTS_DIR = path.join(here, "agents");
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 3001;
 const MODEL = "claude-sonnet-5-5";
-const AGENT = "avery"; // agents/avery.md
+const AGENT = "lumina"; // agents/lumina.md
 const MAX_TOOL_ROUNDS = 6; // safety limit on back-and-forth tool calls per message
 const MAX_OTP_ATTEMPTS = 3; // wrong codes before verification locks
 const SESSION_IDLE_MS = 2 * 60 * 60 * 1000; // forget sessions idle for 2 hours

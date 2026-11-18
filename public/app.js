@@ -1,14 +1,14 @@
 // app.js — runs in the visitor's browser. It never sees the API key; it only
 // talks to our own server:
 //   POST /api/session  start a chat session (the server keeps auth state)
-//   POST /api/chat     send the conversation; Avery replies, maybe with cards
+//   POST /api/chat     send the conversation; Lumina replies, maybe with cards
 //   POST /api/verify   the one-time code, straight from the secure form.
-//                      It never goes into the chat history, so Avery never sees it.
+//                      It never goes into the chat history, so Lumina never sees it.
 
-const GREETING = "Hi, I'm Avery, Northlake Bank's virtual assistant. What can I help you with today?";
+const GREETING = "Hi, I'm Lumina, Northlake Bank's virtual assistant. What can I help you with today?";
 const QUICK_REPLIES = ["Check my balance", "Mortgage & home equity", "Questions about an account"];
 
-// Hidden messages that tell Avery what happened in the secure code form.
+// Hidden messages that tell Lumina what happened in the secure code form.
 // (The server's verification status is what actually unlocks the account tools.)
 const VERIFIED_NOTE = "(I entered the code in the secure form.)";
 const LOCKED_NOTE = "(The secure form says verification is locked.)";
@@ -138,7 +138,7 @@ function sendUserMessage(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Talking to Avery
+// Talking to Lumina
 // ---------------------------------------------------------------------------
 
 async function sendToAgent() {
@@ -176,7 +176,7 @@ function addOtpCard({ maskedEmail }) {
   card.append(
     el("div", "card-eyebrow", "🔒 Secure verification"),
     el("div", "card-title", "Enter your 6-digit code"),
-    el("div", "card-sub", `We sent a one-time code to ${maskedEmail}. It stays between you and the bank; Avery never sees it.`)
+    el("div", "card-sub", `We sent a one-time code to ${maskedEmail}. It stays between you and the bank; Lumina never sees it.`)
   );
 
   const otpForm = el("form", "otp-form");
@@ -239,7 +239,7 @@ function addOtpCard({ maskedEmail }) {
         sendToAgent();
       } else {
         disableOtpForm(otpForm);
-        setOtpStatus(status, "This code has expired. Ask Avery to send a new one.", "warn");
+        setOtpStatus(status, "This code has expired. Ask Lumina to send a new one.", "warn");
       }
     } catch (err) {
       setOtpStatus(status, err.message, "error");
@@ -263,7 +263,7 @@ function setOtpStatus(node, text, kind) {
 
 // ---------------------------------------------------------------------------
 // Data connector cards. All values come from the bank's records (via the
-// server), never from Avery's text. Only the last 4 digits are ever shown.
+// server), never from Lumina's text. Only the last 4 digits are ever shown.
 // ---------------------------------------------------------------------------
 
 function cardRow(label, value, sub) {

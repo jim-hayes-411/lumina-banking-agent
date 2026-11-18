@@ -1,7 +1,7 @@
 {
   "name": "bank-agent",
   "version": "1.0.0",
-  "description": "Demo: Northlake Bank AI agent (Avery) with FAQ answers, mock OTP verification and data connectors",
+  "description": "Demo: Northlake Bank AI agent (Lumina) with FAQ answers, mock OTP verification and data connectors",
   "type": "module",
   "main": "server.js",
   "scripts": {

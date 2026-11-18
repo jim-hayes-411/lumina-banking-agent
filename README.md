@@ -1,5 +1,5 @@
 # bank-agent
-# Northlake Bank: AI Agent Demo (Avery)
+# Northlake Bank: AI Agent Demo (Lumina)
 
 A working prototype of a banking AI agent in a web chat window. It follows the pattern
 modern AI customer agents use in financial services: answer from approved knowledge,
@@ -8,9 +8,9 @@ customer's own accounts.
 
 ## What it demonstrates
 
-- **Anonymous FAQ tier**: Avery answers general questions (hours, routing number, Zelle,
+- **Anonymous FAQ tier**: Lumina answers general questions (hours, routing number, Zelle,
   disputes, lost cards, overdraft, products) only from `data/knowledge.json` via a
-  `search_knowledge` tool. If the answer isn't there, Avery says so and offers a person.
+  `search_knowledge` tool. If the answer isn't there, Lumina says so and offers a person.
 - **Identity verification (mock one-time code)**: account questions trigger a request for
   the email on file and a `start_verification` tool call. A secure code form appears in the
   chat. The code goes straight to `POST /api/verify` and never enters the conversation, so
@@ -51,7 +51,7 @@ Any 6 digits verify, except `000000`, which counts as a wrong code so you can de
 ## Project structure
 
 ```
-agents/avery.md   Avery's system prompt (persona, flow, guardrails)
+agents/lumina.md   Lumina's system prompt (persona, flow, guardrails)
 data/             Knowledge base and fictional customer records
 public/           Chat window UI and Agent view
 bank-data.js      Knowledge search and customer lookups
@@ -62,7 +62,7 @@ server.js         Server, sessions, verification, Claude API calls, tools
 
 1. Run `npm install`
 2. Copy `.env.example` to `.env` and add your Anthropic API key
-3. Run `npm start` and open http://localhost:3000
+3. Run `npm start` and open http://localhost:3001
 
 ## Roadmap
 
