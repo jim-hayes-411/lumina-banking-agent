@@ -3,7 +3,7 @@
 //   1. Serves the chat web page (the files in /public)
 //   2. Handles POST /api/chat: runs the conversation with Claude (including any
 //      tool calls) and returns { reply, cards, otp, appointment, booking,
-//      escalation, agent_view } to the browser
+//      callback, escalation, agent_view } to the browser
 //   3. Owns identity verification. Each chat has a server-side session; the
 //      one-time code goes straight to POST /api/verify (never through Claude),
 //      and the account tools refuse unless that session is verified.
@@ -126,6 +126,7 @@ function agentView(session) {
       answers: session.run.answers,
       consent: session.run.consent,
       appointment: session.run.appointment,
+      callback: session.run.callback,
     };
   }
   return {
@@ -177,40 +178,66 @@ function appendLead(lead) {
   fs.writeFileSync(LEADS_FILE, JSON.stringify(leads, null, 2) + "\n");
 }
 
-// Book a slot for the active procedure and create the lead. Used by the
-// appointment card (POST /api/appointment) and the book_appointment tool.
-async function bookAppointment(session, slotId, history) {
+// Finish the active procedure after consent and create the lead. With a slot it's
+// a booked appointment; without one it's a callback request (no time picked).
+// Used by the appointment card (POST /api/appointment, /api/callback) and the
+// book_appointment / request_callback tools.
+async function completeWithLead(session, history, slot) {
   const run = session.run;
-  if (!run || run.status !== "active" || run.consent !== true || !run.slots) return { status: "no_appointment_pending" };
-  if (run.appointment) return { status: "already_booked", appointment: run.appointment };
-  const slot = run.slots.find((s) => s.slot_id === slotId);
-  if (!slot) return { status: "unknown_slot", slots: run.slots };
-
   const procedure = getProcedure(run.id);
   const target = procedure.outcome.handoff_target;
   const customer = getCustomer(session.customerId);
-  run.appointment = { slot_id: slot.slot_id, start: slot.start, label: slot.label };
+  run.appointment = slot ? { slot_id: slot.slot_id, start: slot.start, label: slot.label } : null;
+  run.callback = !slot;
   run.status = "completed";
-  logActivity(session, "procedure", `Appointment booked: ${slot.label} with ${target.name}`, "ok");
+  logActivity(
+    session,
+    "procedure",
+    slot ? `Appointment booked: ${slot.label} with ${target.name}` : `Callback requested (no slot booked) with ${target.name}`,
+    "ok"
+  );
   logActivity(session, "procedure", `Procedure completed: ${procedure.name}`, "ok");
 
   const transcript = formatTranscript(history);
   const answers = Object.entries(run.answers).map(([k, v]) => `${k}: ${v}`).join("\n");
+  const followUp = slot ? `Appointment booked for ${slot.label}.` : "No appointment booked; the customer asked for a callback.";
   const description =
     (await summarize(
       `Summarize this ${procedure.outcome.lead_type} for ${target.name}, ${target.title}, who will contact the customer. ` +
         `Mention what they want, their timeline and how to reach them.`,
       `Customer: ${customer.name} (existing customer since ${customer.customerSince})\nProcedure: ${procedure.name}\n` +
-        `Qualification answers:\n${answers}\nAppointment: ${slot.label}\n\nTranscript:\n${transcript}`
+        `Qualification answers:\n${answers}\n${followUp}\n\nTranscript:\n${transcript}`
     )) ||
-    `${customer.name} completed the ${procedure.name} procedure in chat and agreed to be contacted. ` +
-      `Appointment booked for ${slot.label}.`;
+    `${customer.name} completed the ${procedure.name} procedure in chat and agreed to be contacted. ${followUp}`;
 
   const lead = buildLead({ customer, run, description, transcript });
   session.handoffs.push({ kind: "lead", data: lead });
   appendLead(lead);
-  logActivity(session, "handoff", `Lead created: ${procedure.product_interest} → ${target.name}`, "ok");
+  logActivity(session, "handoff", `Lead created (${lead.Status}): ${procedure.product_interest} → ${target.name}`, "ok");
+  return lead;
+}
+
+// Consent given and slots offered, but nothing booked yet.
+const awaitingSlot = (run) => run && run.status === "active" && run.consent === true && run.slots && !run.appointment;
+
+async function bookAppointment(session, slotId, history) {
+  const run = session.run;
+  if (run?.appointment) return { status: "already_booked", appointment: run.appointment };
+  if (!awaitingSlot(run)) return { status: "no_appointment_pending" };
+  const slot = run.slots.find((s) => s.slot_id === slotId);
+  if (!slot) return { status: "unknown_slot", slots: run.slots };
+  await completeWithLead(session, history, slot);
+  const target = getProcedure(run.id).outcome.handoff_target;
   return { status: "booked", appointment: run.appointment, specialist: target, lead_created: true };
+}
+
+async function requestCallback(session, history) {
+  const run = session.run;
+  if (run?.callback) return { status: "callback_already_requested" };
+  if (!awaitingSlot(run)) return { status: "no_appointment_pending" };
+  await completeWithLead(session, history, null);
+  const target = getProcedure(run.id).outcome.handoff_target;
+  return { status: "callback_requested", specialist: target, lead_created: true };
 }
 
 async function escalate(session, reason, history) {
@@ -361,6 +388,13 @@ const TOOLS = [
       required: ["slot_id"],
       additionalProperties: false,
     },
+  },
+  {
+    name: "request_callback",
+    description:
+      "After consent, when the customer doesn't want to pick a time (e.g. 'just have someone call me', 'none of " +
+      "those work'). Creates the lead as a callback request with no appointment. Don't use it if they picked a slot.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "escalate_to_human",
@@ -572,7 +606,7 @@ async function runTool(name, input, session, out, history) {
         slots: run.slots,
         instructions:
           "An appointment card with these slots is shown under your reply. Ask them to pick one there, or tell you " +
-          "which works (then call book_appointment).",
+          "which works (then call book_appointment). If they'd rather just get a call, call request_callback.",
       });
     }
     return json({ error: "use_book_appointment" }, true);
@@ -587,6 +621,22 @@ async function runTool(name, input, session, out, history) {
         ? { ...result, lead: undefined, instructions: "Confirm the time and specialist, and say they'll get a confirmation." }
         : result,
       result.status !== "booked" && result.status !== "already_booked"
+    );
+  }
+
+  if (name === "request_callback") {
+    if (!verified) return json({ error: "not_verified" }, true);
+    const result = await requestCallback(session, history);
+    if (result.status === "callback_requested") out.callback = true;
+    return json(
+      result.status === "callback_requested"
+        ? {
+            ...result,
+            instructions:
+              "Confirm the specialist will call them using their preferred contact method, name the specialist, and ask if there's anything else.",
+          }
+        : result,
+      result.status === "no_appointment_pending"
     );
   }
 
@@ -660,7 +710,8 @@ function withSessionNote(systemPrompt, session) {
     const step = currentStep(run);
     const answers = Object.entries(run.answers).map(([k, v]) => `${k}=${v}`).join("; ") || "none yet";
     let next = `next step ${step.number} of ${step.total} (${step.id}): "${step.ask}"`;
-    if (step.type === "appointment") next = "waiting for the customer to pick an appointment slot in the card";
+    if (step.type === "appointment")
+      next = "waiting for the customer to pick an appointment slot in the card (or call request_callback if they just want a call)";
     parts.push(
       `Active procedure: ${p.id} (${p.name}), ${next}. Answers so far: ${answers}.\n` +
         `Guardrails for this procedure:\n${p.guardrails.map((g) => `- ${g}`).join("\n")}`
@@ -765,6 +816,15 @@ app.post("/api/appointment", async (req, res) => {
   res.json({ status: result.status, appointment: result.appointment ?? null, agent_view: agentView(session) });
 });
 
+// "Just call me" clicked in the appointment card: lead without an appointment.
+app.post("/api/callback", async (req, res) => {
+  const session = getSession(req.body?.sessionId);
+  if (!session) return res.status(400).json({ error: "Your session has expired. Please start over." });
+  if (session.auth !== "verified") return res.status(403).json({ error: "Not verified." });
+  const result = await requestCallback(session, session.history);
+  res.json({ status: result.status, agent_view: agentView(session) });
+});
+
 app.post("/api/chat", async (req, res) => {
   const { messages: history, sessionId } = req.body || {};
 
@@ -780,7 +840,7 @@ app.post("/api/chat", async (req, res) => {
   // blocks are tied to the system prompt, so changing it mid-loop is rejected.
   // (Tool results tell Claude what changed during this message.)
   const systemPrompt = withSessionNote(agentPrompt, session);
-  const out = { cards: [], otp: null, appointment: null, booking: null, escalation: false };
+  const out = { cards: [], otp: null, appointment: null, booking: null, callback: false, escalation: false };
   // Everything the browser gets back, apart from the reply text.
   const extras = () => ({ ...out, agent_view: agentView(session) });
   const finish = (reply) => {

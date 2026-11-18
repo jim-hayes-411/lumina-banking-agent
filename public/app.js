@@ -5,6 +5,7 @@
 //   POST /api/verify   the one-time code, straight from the secure form.
 //                      It never goes into the chat history, so Lumina never sees it.
 //   POST /api/appointment  a slot clicked in the appointment card
+//   POST /api/callback     "just call me" clicked in the appointment card (no slot)
 //   GET  /api/procedures   the procedure configs (Demo controls)
 
 const GREETING = "Hi, I'm Lumina, Northlake Bank's virtual assistant. What can I help you with today?";
@@ -15,6 +16,7 @@ const QUICK_REPLIES = ["Check my balance", "Mortgage & home equity", "Questions 
 const VERIFIED_NOTE = "(I entered the code in the secure form.)";
 const LOCKED_NOTE = "(The secure form says verification is locked.)";
 const bookedNote = (label) => `(I booked ${label} in the appointment card.)`;
+const CALLBACK_NOTE = "(I chose \"Just call me\" in the appointment card instead of picking a time.)";
 
 const PERSONAS = [
   ["dana.morgan@example.com", "Homeowner → HELOC / refi"],
@@ -169,6 +171,7 @@ async function sendToAgent() {
     if (data.otp) addOtpCard(data.otp);
     if (data.appointment) addAppointmentCard(data.appointment);
     if (data.booking) markBooked(data.booking); // booked by telling Lumina instead of clicking
+    if (data.callback) markCallback(); // asked Lumina for a call instead of a time
     if (data.escalation) addBubble("Connecting you to a Northlake specialist… (demo)", "system");
     renderAgentView(data.agent_view);
   } catch (err) {
@@ -303,6 +306,10 @@ function addAppointmentCard({ procedure, specialist, slots }) {
     btn.addEventListener("click", () => pickSlot(card, slot));
     list.append(btn);
   }
+  const callBtn = el("button", "link-btn dark callback-btn", "None of these work? Just call me");
+  callBtn.type = "button";
+  callBtn.addEventListener("click", () => chooseCallback(card));
+  list.append(callBtn);
   const status = el("div", "otp-status");
   status.setAttribute("aria-live", "polite");
   card.append(list, status);
@@ -312,7 +319,7 @@ function addAppointmentCard({ procedure, specialist, slots }) {
 
 async function pickSlot(card, slot) {
   const myConversation = conversationId;
-  card.querySelectorAll(".slot-btn").forEach((b) => (b.disabled = true));
+  card.querySelectorAll(".slot-btn, .callback-btn").forEach((b) => (b.disabled = true));
   // Booking also writes the specialist's summary, which takes a few seconds.
   setOtpStatus(card.querySelector(".otp-status"), `Booking ${slot.label}…`, "warn");
   setInputEnabled(false, "Booking your appointment…");
@@ -334,8 +341,44 @@ async function pickSlot(card, slot) {
     if (myConversation !== conversationId) return;
     setInputEnabled(true);
     setOtpStatus(card.querySelector(".otp-status"), err.message, "error");
-    card.querySelectorAll(".slot-btn").forEach((b) => (b.disabled = false));
+    card.querySelectorAll(".slot-btn, .callback-btn").forEach((b) => (b.disabled = false));
   }
+}
+
+async function chooseCallback(card) {
+  const myConversation = conversationId;
+  card.querySelectorAll(".slot-btn, .callback-btn").forEach((b) => (b.disabled = true));
+  setOtpStatus(card.querySelector(".otp-status"), "Requesting a call…", "warn");
+  setInputEnabled(false, "Requesting a call…");
+  try {
+    const data = await postJson("/api/callback", { sessionId });
+    if (myConversation !== conversationId) return;
+    setInputEnabled(true);
+    renderAgentView(data.agent_view);
+    if (data.status === "callback_requested" || data.status === "callback_already_requested") {
+      markCallback();
+      if (data.status === "callback_requested") {
+        history.push({ role: "user", content: CALLBACK_NOTE });
+        sendToAgent();
+      }
+    } else {
+      setOtpStatus(card.querySelector(".otp-status"), "Something changed. Ask Lumina for help.", "warn");
+    }
+  } catch (err) {
+    if (myConversation !== conversationId) return;
+    setInputEnabled(true);
+    setOtpStatus(card.querySelector(".otp-status"), err.message, "error");
+    card.querySelectorAll(".slot-btn, .callback-btn").forEach((b) => (b.disabled = false));
+  }
+}
+
+// The newest appointment card, closed out as a callback request (no time booked).
+function markCallback() {
+  const card = [...messagesEl.querySelectorAll(".appt-card")].at(-1);
+  if (!card) return;
+  card.classList.add("done");
+  card.querySelectorAll(".slot-btn, .callback-btn").forEach((b) => (b.disabled = true));
+  setOtpStatus(card.querySelector(".otp-status"), "✓ A specialist will call you", "ok");
 }
 
 // Show the booked slot on the newest appointment card.
@@ -343,6 +386,7 @@ function markBooked(appointment) {
   const card = [...messagesEl.querySelectorAll(".appt-card")].at(-1);
   if (!card || !appointment) return;
   card.classList.add("done");
+  card.querySelector(".callback-btn")?.setAttribute("disabled", "");
   card.querySelectorAll(".slot-btn").forEach((b) => {
     b.disabled = true;
     b.classList.toggle("picked", b.dataset.slotId === appointment.slot_id);
@@ -529,6 +573,7 @@ function renderProcedure(proc, offers) {
   const rows = Object.entries(proc.answers);
   if (proc.consent !== null) rows.push(["consent", proc.consent ? "yes" : "no"]);
   if (proc.appointment) rows.push(["appointment", proc.appointment.label]);
+  if (proc.callback) rows.push(["appointment", "none, callback requested"]);
   for (const [k, v] of rows) {
     const row = el("div", "profile-row");
     row.append(el("dt", null, k), el("dd", null, v));
@@ -557,10 +602,13 @@ function renderHandoffs(handoffs) {
     if (kind === "lead") {
       card.append(el("div", "handoff-type", "Salesforce Lead"));
       card.append(el("div", "handoff-title", `${data.FirstName} ${data.LastName} · ${data.Product_Interest__c}`));
+      const callback = data.Status === "Open - Callback Requested";
+      card.append(el("div", `lead-status${callback ? " callback" : ""}`, data.Status));
       const meta = [
-        `Status: ${data.Status}`,
         `Consent: ${data.Contact_Consent__c ? "yes" : "no"}`,
-        data.Appointment__c && `Appointment: ${data.Appointment__c.Label} with ${data.Appointment__c.Specialist}`,
+        data.Appointment__c
+          ? `Appointment: ${data.Appointment__c.Label} with ${data.Appointment__c.Specialist}`
+          : "Appointment: none (callback requested)",
         data.Preferred_Contact__c && `Contact: ${data.Preferred_Contact__c}`,
       ];
       for (const m of meta.filter(Boolean)) card.append(el("div", "handoff-meta", m));

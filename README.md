@@ -48,7 +48,7 @@ lockout. Test emails are also listed under **Demo controls** in the Agent view.
 
 | Persona | Email | Try this | What it shows |
 |---|---|---|---|
-| **Dana Morgan**, homeowner | `dana.morgan@example.com` | "Can you show me my mortgage details?" → verify → accept the home equity offer | Proactive offer from eligibility (est. equity > $50K), the `heloc_refi` procedure, consent, appointment with a loan officer, lead handoff |
+| **Dana Morgan**, homeowner | `dana.morgan@example.com` | "Can you show me my mortgage details?" → verify → accept the home equity offer | Proactive offer from eligibility (est. equity > $50K), the `heloc_refi` procedure, consent, appointment with a loan officer, lead handoff. Say "just call me" instead of picking a time for a callback lead (`Open - Callback Requested`, no appointment) |
 | **Sam Rivera**, renter with large savings | `sam.rivera@example.com` | "What are my balances?" → decline the CD offer → "I'm thinking about buying a home" | One-offer-per-session and decline handling, then a reactive `mortgage_prequal` procedure to a completed lead |
 | **Chris Lee**, auto loan, mortgage elsewhere | `chris.lee@example.com` | "I'd like to look into refinancing" | Verify-first for personalized options, the `refi_external` procedure, lead handoff |
 

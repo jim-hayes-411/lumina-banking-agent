@@ -72,7 +72,7 @@ export const checkAll = (customer) => procedures.map((p) => checkEligibility(p, 
 // ---------------------------------------------------------------------------
 
 export function newRun(procedure) {
-  return { id: procedure.id, answers: {}, consent: null, slots: null, appointment: null, status: "active" };
+  return { id: procedure.id, answers: {}, consent: null, slots: null, appointment: null, callback: false, status: "active" };
 }
 
 // The first step that isn't done yet, or null when everything is.
@@ -81,7 +81,7 @@ export function currentStep(run) {
   const index = procedure.steps.findIndex((s) => {
     if (s.type === "question") return !(s.id in run.answers);
     if (s.type === "consent") return run.consent === null;
-    if (s.type === "appointment") return run.consent === true && run.appointment === null;
+    if (s.type === "appointment") return run.consent === true && run.appointment === null && !run.callback;
     return false;
   });
   return index === -1 ? null : { ...procedure.steps[index], number: index + 1, total: procedure.steps.length };
@@ -128,7 +128,8 @@ export function buildLead({ customer, run, description, transcript }) {
     Email: customer.email,
     Company: "Individual",
     LeadSource: "Lumina Chat",
-    Status: "Open - Not Contacted",
+    // Booked a slot → "Not Contacted"; consented but picked no time → callback request.
+    Status: run.appointment ? "Open - Not Contacted" : "Open - Callback Requested",
     Existing_Customer__c: true,
     Product_Interest__c: procedure.product_interest,
     Procedure__c: procedure.id,
@@ -136,14 +137,14 @@ export function buildLead({ customer, run, description, transcript }) {
     Qualification__c: { ...run.answers },
     Contact_Consent__c: run.consent === true,
     Preferred_Contact__c: run.answers.preferred_contact ?? null,
-    Appointment__c: run.appointment && {
+    Appointment__c: run.appointment ? {
       Start: run.appointment.start,
       Label: run.appointment.label,
       Specialist: target.name,
       Title: target.title,
       ...(target.credential && { Credential: target.credential }),
       Team: target.team,
-    },
+    } : null,
     Description: description,
     Conversation_Transcript__c: transcript,
     CreatedDate: new Date().toISOString(),
