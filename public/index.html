@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Northlake Bank · Chat with Avery</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="page">
+  <div class="demo-banner">Demo only · Northlake Bank is fictional. Try dana.morgan@example.com · any 6-digit code works (000000 = wrong code).</div>
+  <div class="layout">
+  <main class="chat">
+    <header class="chat-header">
+      <div class="wordmark" aria-label="Northlake Bank">Northlake<span>Bank</span></div>
+      <div class="header-actions">
+        <!-- Shows or hides the Agent view panel -->
+        <label class="bts-toggle" id="bts-toggle">
+          <input type="checkbox" id="bts-checkbox" checked />
+          <span class="switch" aria-hidden="true"></span>
+          Agent view
+        </label>
+        <button type="button" class="link-btn" id="start-over">Start over</button>
+      </div>
+    </header>
+    <div class="agent-bar">
+      <div class="avatar">A</div>
+      <div class="who">
+        <div class="name">Avery</div>
+        <div class="status">AI assistant · online</div>
+      </div>
+      <div class="secure-pill" id="secure-pill" hidden>🔒 Verified</div>
+    </div>
+
+    <!-- Messages get added here by app.js -->
+    <div id="messages" class="messages" aria-live="polite"></div>
+
+    <form id="chat-form" class="composer">
+      <input id="chat-input" type="text" placeholder="Type a message…" autocomplete="off" maxlength="4000" required />
+      <button type="submit" id="send-btn">Send</button>
+    </form>
+  </main>
+
+    <!-- Agent view: what's happening behind the conversation, filled in by app.js -->
+    <aside class="panel" id="panel" aria-label="Agent view">
+      <section class="panel-section">
+        <h2>Identity</h2>
+        <div class="auth" id="auth"></div>
+      </section>
+      <section class="panel-section">
+        <h2>Customer profile</h2>
+        <dl class="profile" id="profile"></dl>
+      </section>
+      <section class="panel-section grow">
+        <h2>Activity</h2>
+        <ol class="activity" id="activity"></ol>
+      </section>
+      <section class="panel-section">
+        <h2>Lead / Handoff</h2>
+        <div class="placeholder">No lead or handoff yet.<br /><span>Procedures arrive in Phase 2.</span></div>
+      </section>
+    </aside>
+  </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+{
+  "source": "Fictional Northlake Bank customers, sample data for demos only. Account numbers are stored as last 4 digits only.",
+  "customers": [
+    {
+      "id": "cust-dana",
+      "name": "Dana Morgan",
+      "email": "dana.morgan@example.com",
+      "customerSince": "2014",
+      "accounts": [
+        { "type": "checking", "name": "Everyday Checking", "last4": "4821", "balance": 4213.57 },
+        { "type": "savings", "name": "Standard Savings", "last4": "7730", "balance": 18502.11 }
+      ],
+      "mortgage": {
+        "status": "active_northlake",
+        "details": {
+          "product": "30-year fixed mortgage",
+          "last4": "3195",
+          "balance": 212340.18,
+          "estimatedHomeValue": 430000,
+          "monthlyPayment": 1684.22,
+          "nextPaymentDue": "2026-12-01",
+          "paymentStatus": "Current",
+          "originated": "2019"
+        }
+      },
+      "loans": []
+    },
+    {
+      "id": "cust-sam",
+      "name": "Sam Rivera",
+      "email": "sam.rivera@example.com",
+      "customerSince": "2021",
+      "accounts": [
+        { "type": "checking", "name": "Everyday Checking", "last4": "3307", "balance": 6812.4 },
+        { "type": "savings", "name": "Standard Savings", "last4": "5519", "balance": 96045.88 }
+      ],
+      "mortgage": { "status": "none", "details": null },
+      "loans": []
+    },
+    {
+      "id": "cust-chris",
+      "name": "Chris Lee",
+      "email": "chris.lee@example.com",
+      "customerSince": "2018",
+      "accounts": [
+        { "type": "checking", "name": "Everyday Checking", "last4": "9064", "balance": 1148.92 },
+        { "type": "savings", "name": "Standard Savings", "last4": "2286", "balance": 2301.55 }
+      ],
+      "mortgage": {
+        "status": "other_lender",
+        "details": { "note": "Customer reports a mortgage held with another lender; not serviced by Northlake." }
+      },
+      "loans": [
+        {
+          "type": "auto",
+          "name": "Auto loan",
+          "last4": "6142",
+          "balance": 14612.37,
+          "monthlyPayment": 489.1,
+          "termMonths": 60,
+          "paymentsMade": 31,
+          "nextPaymentDue": "2026-12-05",
+          "paymentStatus": "Current"
+        }
+      ]
+    }
+  ]
+}

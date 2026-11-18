@@ -1,0 +1,89 @@
+{
+  "source": "Northlake Bank help center (fictional bank, sample content for demos only)",
+  "articles": [
+    {
+      "id": "kb-hours",
+      "title": "Branch and phone hours",
+      "keywords": ["hours", "open", "close", "closing", "branch", "weekend", "saturday", "sunday", "holiday", "time"],
+      "answer": "Branches are open Monday to Friday 9am–5pm and Saturday 9am–1pm local time, and closed Sundays and federal holidays. Phone support is available 24/7 for lost or stolen cards; for everything else it's Monday to Friday 7am–9pm and Saturday 8am–5pm. Online and mobile banking are available 24/7."
+    },
+    {
+      "id": "kb-routing",
+      "title": "Routing number",
+      "keywords": ["routing", "aba", "number", "direct", "deposit", "wire", "transfer", "payroll"],
+      "answer": "Northlake Bank's routing number is 000000000. Use it for direct deposit and incoming domestic transfers. Your account number is shown in online banking under Account details; we'll never ask you to share your full account number in chat."
+    },
+    {
+      "id": "kb-zelle",
+      "title": "Zelle sending limits",
+      "keywords": ["zelle", "send", "money", "limit", "limits", "p2p", "payment", "friend", "daily", "monthly"],
+      "answer": "With Zelle in Northlake online and mobile banking you can send up to $2,500 per day and $10,000 per rolling 30 days. New enrollees have a lower limit of $500 per day for the first 30 days. Money sent to an enrolled recipient usually arrives within minutes. Only send money to people you know and trust, because Zelle payments generally can't be cancelled once sent."
+    },
+    {
+      "id": "kb-dispute",
+      "title": "Disputing a card charge",
+      "keywords": ["dispute", "charge", "chargeback", "unauthorized", "fraud", "transaction", "merchant", "wrong", "refund", "unrecognized"],
+      "answer": "To dispute a debit or credit card charge, open the transaction in online or mobile banking and choose \"Dispute this charge\", or call us. It helps to contact the merchant first. Report disputes within 60 days of the statement date. For unauthorized charges you may receive a provisional credit while we investigate, which typically takes up to 10 business days. If you think your card was compromised, lock it in the app right away."
+    },
+    {
+      "id": "kb-lost-card",
+      "title": "Lost or stolen card",
+      "keywords": ["lost", "stolen", "card", "lock", "freeze", "replace", "replacement", "missing", "debit", "credit"],
+      "answer": "If your card is lost or stolen, lock it immediately in the mobile app under Card controls, then call our 24/7 card line to report it. We'll cancel the card and mail a replacement within 5–7 business days, or expedited in 2 business days at no charge. Locking is reversible, so if you find the card you can unlock it in the app."
+    },
+    {
+      "id": "kb-overdraft",
+      "title": "Overdraft policy",
+      "keywords": ["overdraft", "overdrawn", "negative", "nsf", "insufficient", "fee", "fees", "bounce", "protection"],
+      "answer": "Northlake charges no fee when your balance is overdrawn by $50 or less, and never charges more than one overdraft fee ($25) per day. You can link a Northlake savings account for free Overdraft Protection transfers. You can also opt out of overdraft coverage for debit card purchases, in which case those transactions are declined instead of overdrawing your account."
+    },
+    {
+      "id": "kb-checking",
+      "title": "Checking accounts overview",
+      "keywords": ["checking", "account", "accounts", "open", "everyday", "premier", "monthly", "fee", "minimum", "debit"],
+      "answer": "Northlake offers two checking accounts. Everyday Checking has a $5 monthly fee that is waived with $500 in monthly direct deposits or a $1,500 average balance. Premier Checking earns interest, includes ATM fee refunds and has a $15 monthly fee that is waived with $15,000 in combined balances. Both include the mobile app, Zelle and a debit card. You can open either online in about 10 minutes."
+    },
+    {
+      "id": "kb-savings",
+      "title": "Savings accounts overview",
+      "keywords": ["savings", "save", "high", "yield", "interest", "apy", "account", "emergency", "fund"],
+      "answer": "Northlake offers Standard Savings and High-Yield Savings. Both are FDIC-insured, have no monthly fee with a $300 minimum daily balance, and link to checking for Overdraft Protection. High-Yield Savings earns a higher variable rate on balances of $10,000 or more. Rates vary; current rates are posted on our website or a banker can share them."
+    },
+    {
+      "id": "kb-cd",
+      "title": "Certificates of deposit (CDs)",
+      "keywords": ["cd", "cds", "certificate", "deposit", "term", "fixed", "rate", "maturity", "ladder", "invest"],
+      "answer": "Northlake CDs lock in a fixed rate for a set term, from 3 months to 5 years, with a $1,000 minimum opening deposit. They're FDIC-insured up to applicable limits. Withdrawing before maturity carries an early withdrawal penalty. Rates vary by term and change over time; a banker can provide current rates and help you compare terms."
+    },
+    {
+      "id": "kb-mortgage",
+      "title": "Mortgages overview",
+      "keywords": ["mortgage", "home", "loan", "buy", "purchase", "house", "refinance", "refi", "fixed", "adjustable", "prequalify", "preapproval", "first-time"],
+      "answer": "Northlake offers fixed-rate and adjustable-rate mortgages for home purchases and refinancing, including options for first-time buyers. You can start a pre-qualification online or talk with a loan officer, who can review your situation and walk you through the options. Rates vary, and a loan officer can provide current rates."
+    },
+    {
+      "id": "kb-heloc",
+      "title": "Home equity line of credit (HELOC)",
+      "keywords": ["heloc", "home", "equity", "line", "credit", "borrow", "renovation", "remodel", "draw", "second"],
+      "answer": "A Northlake HELOC lets homeowners borrow against the equity in their home as needed, with a draw period followed by a repayment period. It's often used for renovations or consolidating higher-interest debt. Eligibility depends on your home's value, your current mortgage balance and your credit. Rates vary, and a loan officer can provide current rates and check eligibility."
+    },
+    {
+      "id": "kb-human",
+      "title": "Talking to a person",
+      "keywords": ["human", "person", "agent", "representative", "call", "phone", "talk", "speak", "contact", "banker", "support", "help"],
+      "answer": "You can reach a Northlake banker by phone Monday to Friday 7am–9pm and Saturday 8am–5pm, through secure messaging in online banking, or by booking an appointment at any branch. In this chat, just ask and the assistant will connect you with a team member."
+    },
+    {
+      "id": "kb-mobile-deposit",
+      "title": "Mobile check deposit",
+      "keywords": ["mobile", "deposit", "check", "photo", "cheque", "app", "funds", "availability", "hold"],
+      "answer": "Deposit checks in the Northlake mobile app by choosing Deposit and photographing the front and back of the endorsed check. The daily mobile deposit limit is $5,000. Deposits made before 9pm ET on a business day are usually available the next business day. Keep the paper check for 14 days, then destroy it."
+    },
+    {
+      "id": "kb-security",
+      "title": "How Northlake protects you",
+      "keywords": ["security", "scam", "phishing", "password", "ssn", "social", "safe", "fraud", "protect", "verify"],
+      "answer": "Northlake will never ask for your password, full Social Security number, full card number or a one-time code by phone, text or chat. If someone claiming to be from Northlake asks for these, hang up and call the number on the back of your card. In this chat we verify your identity with a one-time code entered in a secure form, not typed into the conversation."
+    }
+  ]
+}
