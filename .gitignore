@@ -140,3 +140,4 @@ dist
 
 # Demo output: leads created by Lumina (contains transcripts)
 data/leads.json
+data/escalations.json

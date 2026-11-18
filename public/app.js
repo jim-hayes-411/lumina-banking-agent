@@ -597,8 +597,9 @@ function renderHandoffs(handoffs) {
     shownHandoffs = 0;
     return;
   }
-  handoffs.forEach(({ kind, data }, i) => {
+  handoffs.forEach(({ kind, data, crm }, i) => {
     const card = el("div", `handoff-card ${kind}`);
+    if (crm) card.append(crmBadge(crm));
     if (kind === "lead") {
       card.append(el("div", "handoff-type", "Salesforce Lead"));
       card.append(el("div", "handoff-title", `${data.FirstName} ${data.LastName} · ${data.Product_Interest__c}`));
@@ -637,6 +638,23 @@ function renderHandoffs(handoffs) {
     if (i >= shownHandoffs) flash(card);
   });
   shownHandoffs = handoffs.length;
+}
+
+// Where the lead/escalation went: synced to the CRM (ID + link) or saved locally.
+function crmBadge(crm) {
+  const box = el("div", `crm-sync ${crm.status}`);
+  if (crm.status === "synced") {
+    box.append(el("span", "crm-badge", `✓ Synced to ${crm.system}`), el("span", "crm-id", crm.id));
+    const link = el("a", "crm-link", "Open record ↗");
+    link.href = crm.url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    box.append(link);
+  } else {
+    box.append(el("span", "crm-badge", "⚠ CRM sync failed, saved locally"));
+    box.title = crm.error || "";
+  }
+  return box;
 }
 
 // ---------------------------------------------------------------------------

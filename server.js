@@ -40,10 +40,10 @@ import {
   buildLead,
   formatTranscript,
 } from "./procedures.js";
+import { adapter as crm, syncLead, syncCase } from "./crm/index.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AGENTS_DIR = path.join(here, "agents");
-const LEADS_FILE = path.join(here, "data", "leads.json");
 const PORT = process.env.PORT || 3001;
 const MODEL = "claude-sonnet-5-5";
 const AGENT = "lumina"; // agents/lumina.md
@@ -166,16 +166,11 @@ async function summarize(instructions, details) {
   return null;
 }
 
-function appendLead(lead) {
-  let leads = [];
-  try {
-    leads = JSON.parse(fs.readFileSync(LEADS_FILE, "utf8"));
-    if (!Array.isArray(leads)) leads = [];
-  } catch {
-    // no file yet (or unreadable): start a new list
-  }
-  leads.push(lead);
-  fs.writeFileSync(LEADS_FILE, JSON.stringify(leads, null, 2) + "\n");
+// Agent view line for a CRM sync result (nothing for the mock CRM).
+function logSync(session, object, sync) {
+  if (!sync) return;
+  if (sync.status === "synced") logActivity(session, "crm", `${sync.system}: ${object} created (${sync.id})`, "ok");
+  else logActivity(session, "crm", `${sync.system}: ${object} sync failed, saved locally (${sync.error})`, "fail");
 }
 
 // Finish the active procedure after consent and create the lead. With a slot it's
@@ -211,9 +206,10 @@ async function completeWithLead(session, history, slot) {
     `${customer.name} completed the ${procedure.name} procedure in chat and agreed to be contacted. ${followUp}`;
 
   const lead = buildLead({ customer, run, description, transcript });
-  session.handoffs.push({ kind: "lead", data: lead });
-  appendLead(lead);
   logActivity(session, "handoff", `Lead created (${lead.Status}): ${procedure.product_interest} → ${target.name}`, "ok");
+  const sync = await syncLead(lead);
+  logSync(session, "Lead", sync);
+  session.handoffs.push({ kind: "lead", data: lead, crm: sync });
   return lead;
 }
 
@@ -272,7 +268,10 @@ async function escalate(session, reason, history) {
     Conversation_Transcript__c: transcript,
     CreatedDate: new Date().toISOString(),
   };
-  session.handoffs.push({ kind: "escalation", data: escalation });
+  const topic = run ? getProcedure(run.id).name : reason;
+  const sync = await syncCase(escalation, { topic });
+  logSync(session, "Case", sync);
+  session.handoffs.push({ kind: "escalation", data: escalation, crm: sync });
   logActivity(session, "handoff", `Service escalation created${customer ? ` (verified: ${customer.name})` : " (not verified)"}`, "ok");
   return { status: "escalated", message: "A Northlake specialist is being connected (demo)." };
 }
@@ -919,6 +918,7 @@ app.post("/api/chat", async (req, res) => {
 const server = app.listen(PORT);
 server.on("listening", () => {
   console.log(`Northlake Bank demo running at http://localhost:${PORT}`);
+  console.log(`CRM: ${crm.label}${crm.name === "mock" ? " (data/leads.json; set CRM=salesforce in .env to sync)" : ""}`);
 });
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {

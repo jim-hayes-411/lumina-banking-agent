@@ -515,6 +515,12 @@ body {
 .handoff-type { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .handoff-title { font-weight: 600; font-size: 0.9rem; }
 .handoff-meta { font-size: 0.78rem; color: var(--muted); }
+.crm-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 0.75rem; }
+.crm-badge { padding: 1px 8px; border-radius: 999px; font-weight: 600; }
+.crm-sync.synced .crm-badge { background: var(--ok-soft); color: var(--ok); }
+.crm-sync.failed .crm-badge { background: var(--warn-soft); color: var(--warn); }
+.crm-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+.crm-link { color: var(--teal-dark); font-weight: 600; }
 .lead-status {
   display: inline-block; margin: 2px 0 4px; padding: 1px 8px; border-radius: 999px;
   font-size: 0.72rem; font-weight: 600; background: var(--teal-soft); color: var(--teal-dark);
