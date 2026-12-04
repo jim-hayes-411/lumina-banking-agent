@@ -182,15 +182,14 @@ cards say **CRM sync failed, saved locally** (local copies go to `data/leads.jso
 
 ## Screenshots
 
-<!-- Replace these placeholders with images, e.g. ![Alt text](docs/screenshot-name.png) -->
+![OTP verification and the Agent view with customer profile and eligibility](docs/offer-verified.png)
+*Identity verified by one-time code; the Agent view shows the customer profile and server-side eligibility results.*
 
-- _Screenshot: anonymous FAQ answer + quick replies_
-- _Screenshot: secure OTP card and verified Agent view_
-- _Screenshot: lending card with proactive home equity offer_
-- _Screenshot: procedure in progress (step tracking in the Agent view)_
-- _Screenshot: appointment card + Salesforce-style lead with View JSON_
-- _Screenshot: human escalation card_
-- _Screenshot: lead card synced to Salesforce + the Lead record in Lightning_
+![Appointment booked and the lead synced to a Salesforce Lead record](docs/salesforce-lead.png)
+*Appointment booked with a specialist; the lead card syncs to Salesforce and the Lead record opens in Lightning.*
+
+![Mid-procedure escalation to a person, created as a Salesforce Case](docs/escalation.png)
+*Asking for a person mid-procedure escalates to a specialist and creates a Salesforce Case with full context.*
 
 ## Disclaimer
 
