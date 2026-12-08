@@ -1,6 +1,7 @@
 // workspace-connector.js — connects a bot to the Agent Workspace (human handoff).
 // Nothing in here is about banking, so the same file can be dropped into any bot.
 //   register(profile)              tell the workspace this bot exists (on startup)
+//   reportConversation(id)         count a new bot conversation (for the containment rate)
 //   escalate(payload)              send a chat to a human → { id, status, agent }
 //   sendCustomerMessage(id, text)  pass on what the customer typed
 //   updateContext(id, payload)     refresh the agent's context panel
@@ -53,6 +54,7 @@ export async function register(botProfile) {
     try {
       const { unknownSkills } = await sendProfile();
       console.log(`Agent workspace: registered as ${profile.botId} at ${URL_BASE}`);
+      sendReports(); // anything that came in before the workspace was up
       if (unknownSkills?.length) console.warn(`Agent workspace doesn't know these skills: ${unknownSkills.join(", ")}`);
       return;
     } catch (err) {
@@ -60,6 +62,35 @@ export async function register(botProfile) {
       await new Promise((resolve) => setTimeout(resolve, REGISTER_RETRY_MS).unref());
     }
   }
+}
+
+// Tell the workspace a customer started talking to the bot, so Reports can work out how many
+// never needed a person. Use the same id if it escalates. Runs in the background and never
+// throws. If the workspace is down, the report waits and goes out with the next one.
+const unsent = [];
+let sendingReports = false;
+
+export function reportConversation(conversationId) {
+  if (!enabled) return;
+  unsent.push({ conversationId, startedAt: new Date().toISOString() });
+  if (unsent.length > 1000) unsent.shift();
+  sendReports();
+}
+
+async function sendReports() {
+  if (sendingReports) return;
+  sendingReports = true;
+  while (unsent.length) {
+    const report = unsent[0];
+    try {
+      await call("POST", "/api/bot-conversations", report);
+    } catch (err) {
+      console.warn(`Agent workspace: conversation not reported. ${err.message}`);
+      if (!err.status || err.status >= 500) break; // down: keep it for next time
+    }
+    if (unsent[0] === report) unsent.shift();
+  }
+  sendingReports = false;
 }
 
 export async function escalate(payload) {

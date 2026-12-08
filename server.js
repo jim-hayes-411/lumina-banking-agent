@@ -89,6 +89,7 @@ function newSession() {
     handoffs: [], // leads and escalations created
     history: [], // last conversation the browser sent, for transcripts
     activity: [], // the Agent view's activity log
+    counted: false, // reported to the agent workspace as a bot conversation
     mode: "bot", // "human" while a person in the agent workspace has the chat
     human: null, // { id: workspace escalation id, agent: name or null while waiting }
     lastHuman: null, // the last finished human chat: { id, agent, outcome, note }
@@ -1083,6 +1084,12 @@ app.post("/api/chat", async (req, res) => {
   const agentPrompt = loadAgentPrompt(AGENT);
   if (!agentPrompt) return res.status(500).json({ error: "Agent prompt is missing." });
   if (!isValidHistory(history)) return res.status(400).json({ error: "Invalid message history." });
+
+  // Count the conversation once the customer says something, not when the page opens.
+  if (workspace.enabled && !session.counted) {
+    session.counted = true;
+    workspace.reportConversation(session.id);
+  }
 
   // A human has this chat: pass the message on instead of calling Claude.
   if (session.mode === "human") {

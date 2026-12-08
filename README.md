@@ -195,6 +195,8 @@ app, where a human agent picks it up with the summary, transcript and Agent view
   Claude, and the page polls for replies every 2 seconds (production would use websockets).
 - **Hand back:** the agent leaves a note and Lumina resumes the procedure where it stopped.
 - **Resolve:** closes the chat, and sets the Salesforce Case to Closed when `CRM=salesforce`.
+- **Containment:** each conversation is reported to the workspace once the customer sends a message, so its
+  Reports page can show how many never needed a person. Only a random id and the start time are sent.
 - **Workspace down:** Lumina says live chat isn't available and tries again the next time the customer asks.
 
 To switch it on, set `WORKSPACE_URL` (e.g. `http://localhost:3100`) and `WORKSPACE_BOT_KEY` (lumina's key
