@@ -190,6 +190,8 @@ cards say **CRM sync failed, saved locally** (local copies go to `data/leads.jso
 Optional. When a customer asks for a person, Lumina can send the chat to a separate Agent Workspace
 app, where a human agent picks it up with the summary, transcript and Agent view already on screen.
 
+The workspace has its own repo: [agent-workspace](https://github.com/jim-hayes-411/agent-workspace).
+
 - **Routing:** each procedure's `outcome.skill` picks the queue. With no procedure running it's `banking.service`.
 - **Live chat:** the customer stays in the same window. The server relays messages instead of calling
   Claude, and the page polls for replies every 2 seconds (production would use websockets).
