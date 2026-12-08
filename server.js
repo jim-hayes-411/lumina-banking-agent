@@ -10,6 +10,8 @@
 //   4. Runs procedures (config files in /procedures): eligibility is computed
 //      here from customer records, the server tracks the current step, and a
 //      completed procedure with consent becomes a Salesforce-style lead.
+// With WORKSPACE_URL set, an escalated chat goes to a human in the Agent Workspace
+// and this server relays messages both ways instead of calling Claude.
 
 import "dotenv/config"; // loads variables from .env into process.env
 import express from "express";
@@ -39,8 +41,10 @@ import {
   makeSlots,
   buildLead,
   formatTranscript,
+  transcriptMessages,
 } from "./procedures.js";
-import { adapter as crm, syncLead, syncCase } from "./crm/index.js";
+import { adapter as crm, syncLead, syncCase, closeCase } from "./crm/index.js";
+import * as workspace from "./workspace-connector.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AGENTS_DIR = path.join(here, "agents");
@@ -50,6 +54,10 @@ const AGENT = "lumina"; // agents/lumina.md
 const MAX_TOOL_ROUNDS = 8; // safety limit on back-and-forth tool calls per message
 const MAX_OTP_ATTEMPTS = 3; // wrong codes before verification locks
 const SESSION_IDLE_MS = 2 * 60 * 60 * 1000; // forget sessions idle for 2 hours
+// Chats with a human agent run longer, so allow more history when the workspace is on.
+const MAX_HISTORY = workspace.enabled ? 400 : 120;
+const BODY_LIMIT = workspace.enabled ? "1mb" : "100kb";
+const DEFAULT_SKILL = "banking.service"; // "talk to a person" with no procedure running
 
 if (!process.env.ANTHROPIC_API_KEY) {
   console.error("Missing ANTHROPIC_API_KEY. Copy .env.example to .env and add your key.");
@@ -81,6 +89,10 @@ function newSession() {
     handoffs: [], // leads and escalations created
     history: [], // last conversation the browser sent, for transcripts
     activity: [], // the Agent view's activity log
+    mode: "bot", // "human" while a person in the agent workspace has the chat
+    human: null, // { id: workspace escalation id, agent: name or null while waiting }
+    lastHuman: null, // the last finished human chat: { id, agent, outcome, note }
+    events: [], // what the human agent did, for the chat page to pick up
     lastSeen: Date.now(),
   };
   sessions.set(id, session);
@@ -138,7 +150,66 @@ function agentView(session) {
     offers: session.offers,
     handoffs: session.handoffs,
     activity: session.activity,
+    human: session.human && { agent: session.human.agent },
   };
+}
+
+// The Agent view as generic sections, which is what the agent workspace draws.
+const AUTH_STATUS = { anonymous: "Not verified", pending: "Code sent, not verified yet", verified: "Verified", locked: "Locked (too many wrong codes)" };
+
+function contextSections(session) {
+  const view = agentView(session);
+  const sections = [];
+  const add = (title, type, data) => sections.push({ title, type, data });
+
+  add("Identity", "fields", { Status: AUTH_STATUS[view.auth], ...(view.auth === "verified" && { Method: "One-time passcode" }) });
+
+  if (view.profile) {
+    const p = view.profile;
+    add("Customer profile", "fields", {
+      Name: p.name,
+      Email: p.email,
+      "Customer since": p.customerSince,
+      Products: p.products,
+      Mortgage: p.mortgage,
+    });
+  }
+
+  if (view.eligibility) {
+    add(
+      "Eligibility",
+      "list",
+      view.eligibility.map((r) => `${r.name}: ${r.eligible ? "eligible" : "not eligible"} (${r.checks.map((c) => c.label).join("; ")})`)
+    );
+  }
+
+  if (view.procedure) {
+    const p = view.procedure;
+    // Escalating stops the procedure, so the step it stopped at comes from the escalation.
+    const stoppedAt = view.handoffs.findLast((h) => h.kind === "escalation")?.data.Active_Procedure__c;
+    const stepId = p.step?.id ?? (p.status === "escalated" && stoppedAt?.procedure === p.id ? stoppedAt.step : null);
+    const number = getProcedure(p.id).steps.findIndex((s) => s.id === stepId) + 1;
+    add("Procedure", "fields", {
+      Name: p.name,
+      Status: p.status.replaceAll("_", " "),
+      ...(number && { Step: `${number} of ${p.total} (${stepId})` }),
+      ...(p.consent !== null && { "Contact consent": p.consent ? "Yes" : "No" }),
+      ...(p.appointment && { Appointment: p.appointment.label }),
+      ...(p.callback && { Appointment: "None, callback requested" }),
+    });
+    if (Object.keys(p.answers).length) add("Procedure answers", "fields", p.answers);
+  }
+
+  if (view.offers.length) add("Offers", "list", view.offers.map((o) => `${o.name}: ${o.outcome}`));
+  add("Activity", "timeline", view.activity.map(({ at, label, status }) => ({ at, label, status })));
+
+  for (const { kind, data, crm: sync } of view.handoffs) {
+    if (kind === "lead") add("Lead", "fields", { Interest: data.Product_Interest__c, Status: data.Status });
+    if (sync?.status === "synced") {
+      add("CRM record", "link", { label: `${sync.system} ${kind === "lead" ? "Lead" : "Case"} ${sync.id}`, url: sync.url });
+    }
+  }
+  return sections;
 }
 
 // ---------------------------------------------------------------------------
@@ -236,8 +307,17 @@ async function requestCallback(session, history) {
   return { status: "callback_requested", specialist: target, lead_created: true };
 }
 
+// An escalation stays open until a human agent resolves it or hands the chat back.
+const openEscalation = (session) => session.handoffs.find((h) => h.kind === "escalation" && !h.closed);
+
 async function escalate(session, reason, history) {
-  if (session.handoffs.some((h) => h.kind === "escalation")) return { status: "already_escalated" };
+  const open = openEscalation(session);
+  if (open) {
+    // Already with a human, or no workspace to send it to. Otherwise the workspace
+    // was down last time, so try again with the same Case.
+    if (!workspace.enabled || session.mode === "human") return { status: "already_escalated" };
+    return connectHuman(session, open.data, history);
+  }
   const customer = session.auth === "verified" ? getCustomer(session.customerId) : null;
   const run = session.run?.status === "active" ? session.run : null;
   const step = run && currentStep(run);
@@ -273,7 +353,157 @@ async function escalate(session, reason, history) {
   logSync(session, "Case", sync);
   session.handoffs.push({ kind: "escalation", data: escalation, crm: sync });
   logActivity(session, "handoff", `Service escalation created${customer ? ` (verified: ${customer.name})` : " (not verified)"}`, "ok");
+  if (workspace.enabled) return connectHuman(session, escalation, history);
   return { status: "escalated", message: "A Northlake specialist is being connected (demo)." };
+}
+
+// ---------------------------------------------------------------------------
+// Human agent (only when the agent workspace is configured)
+// ---------------------------------------------------------------------------
+
+const workspaceCustomer = (session) => {
+  const customer = session.auth === "verified" ? getCustomer(session.customerId) : null;
+  return { name: customer?.name ?? null, email: customer?.email ?? null, verified: Boolean(customer) };
+};
+
+// Send the escalation to the workspace. If that works, the chat is in human mode.
+async function connectHuman(session, escalation, history) {
+  const active = escalation.Active_Procedure__c;
+  try {
+    const result = await workspace.escalate({
+      conversationId: session.id,
+      skill: getProcedure(active?.procedure)?.outcome.skill || DEFAULT_SKILL,
+      priority: "normal",
+      reason: escalation.Reason__c,
+      customer: workspaceCustomer(session),
+      summary: escalation.Description,
+      transcript: transcriptMessages(history),
+      context: { sections: contextSections(session) },
+    });
+    session.mode = "human";
+    session.human = { id: result.id, agent: null };
+    logActivity(session, "handoff", "Sent to the agent workspace", "ok");
+    setHumanAgent(session, result.agent);
+    return {
+      status: "escalated",
+      live: true,
+      message: "A Northlake specialist will join this chat. The customer stays in this window and can keep typing.",
+    };
+  } catch (err) {
+    console.error("Agent workspace escalation failed:", err.message);
+    logActivity(session, "handoff", "Agent workspace unavailable, no live agent", "fail");
+    return {
+      status: "escalated",
+      live: false,
+      message:
+        "The request was recorded, but live chat with a specialist isn't available right now. Say so, don't say you're " +
+        "connecting them, and offer to keep helping or to try again in a few minutes.",
+    };
+  }
+}
+
+function setHumanAgent(session, name) {
+  if (!name || session.human.agent === name) return;
+  session.human.agent = name;
+  logActivity(session, "handoff", `With human agent: ${name}`, "ok");
+}
+
+// Queue something for the chat page, which polls GET /api/session/:id/events.
+function addEvent(session, type, agent, text) {
+  session.events.push({ seq: session.events.length + 1, type, agent, text });
+}
+
+// The human is done: back to Claude. outcome: resolved | handed_back | closed (we
+// only found out when the workspace refused a message).
+function endHuman(session, outcome, agent, note = "") {
+  const name = agent || session.human.agent || "The specialist";
+  session.lastHuman = { id: session.human.id, agent: name, outcome, note };
+  session.mode = "bot";
+  session.human = null;
+  const open = openEscalation(session);
+  if (open) {
+    open.closed = true;
+    open.data.Status = outcome === "handed_back" ? "Handed back to Lumina" : "Closed";
+  }
+  // Handed back: pick the procedure up at the step where it stopped.
+  if (outcome === "handed_back" && session.run?.status === "escalated") session.run.status = "active";
+  const label = { resolved: `Resolved by ${name}`, handed_back: `Handed back by ${name}: ${note}`, closed: "Human chat closed" }[outcome];
+  logActivity(session, "handoff", label, "ok");
+  addEvent(session, outcome, name);
+}
+
+// Resolved: close this chat's Cases in the CRM, including any from an earlier hand back.
+async function closeCases(session) {
+  for (const h of session.handoffs) {
+    if (h.kind !== "escalation" || h.caseClosed) continue;
+    const result = await closeCase(h.crm);
+    if (!result) continue;
+    h.caseClosed = result.status === "closed";
+    logActivity(
+      session,
+      "crm",
+      h.caseClosed ? `${h.crm.system}: Case closed (${h.crm.id})` : `${h.crm.system}: Case not closed (${result.error})`,
+      h.caseClosed ? "ok" : "fail"
+    );
+  }
+}
+
+// Pass the customer's message to the human. Returns sent | closed | failed.
+async function relayToHuman(session, text) {
+  const { id } = session.human;
+  try {
+    const result = await workspace.sendCustomerMessage(id, text);
+    if (session.human?.id === id) setHumanAgent(session, result.agent);
+    return "sent";
+  } catch (err) {
+    if (workspace.isClosedError(err)) {
+      if (session.human?.id === id) endHuman(session, "closed");
+      return "closed";
+    }
+    console.error("Agent workspace message failed:", err.message);
+    return "failed";
+  }
+}
+
+// Something changed while a human has the chat (e.g. the customer verified).
+function refreshHumanContext(session) {
+  if (session.mode !== "human") return;
+  workspace
+    .updateContext(session.human.id, { customer: workspaceCustomer(session), context: { sections: contextSections(session) } })
+    .catch((err) => console.error("Agent workspace context update failed:", err.message));
+}
+
+// What the workspace calls back with. Returning false answers 404.
+const handoffHandlers = {
+  onMessage({ conversationId, escalationId, agent, text }) {
+    const session = getSession(conversationId);
+    if (!session || !text || session.human?.id !== escalationId) return false;
+    setHumanAgent(session, agent?.name);
+    addEvent(session, "message", agent?.name || "Northlake specialist", String(text));
+  },
+  onResolve: (body) => finishHuman(body, "resolved"),
+  onHandback: (body) => finishHuman(body, "handed_back"),
+};
+
+function finishHuman({ conversationId, escalationId, agent, note }, outcome) {
+  const session = getSession(conversationId);
+  if (!session || !escalationId) return false;
+  if (session.human?.id !== escalationId) return session.lastHuman?.id === escalationId; // a repeat is fine
+  endHuman(session, outcome, agent?.name, String(note ?? ""));
+  if (outcome === "resolved") closeCases(session); // in the background, so the workspace isn't kept waiting
+  return true;
+}
+
+// What Claude needs to know after a human has had the chat.
+function humanNote({ agent, outcome, note }) {
+  if (outcome !== "handed_back") {
+    return `${agent} (a human Northlake specialist) was in this chat and has closed it. You're helping the customer again.`;
+  }
+  return (
+    `${agent} (a human Northlake specialist) was in this chat and handed it back to you with this note: "${note}"\n` +
+    "Pick up where they left off without making the customer repeat anything. If a procedure is active, go on with its " +
+    "next step, unless the note says otherwise. Your boundaries still apply: don't repeat rates or amounts the specialist gave."
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -641,7 +871,8 @@ async function runTool(name, input, session, out, history) {
 
   if (name === "escalate_to_human") {
     const result = await escalate(session, String(input?.reason ?? "Customer requested a person").slice(0, 200), history);
-    if (result.status === "escalated") out.escalation = true;
+    // true = no workspace (demo message only), "live" = a human is joining, "offline" = workspace down
+    if (result.status === "escalated") out.escalation = result.live === undefined ? true : result.live ? "live" : "offline";
     return json(result);
   }
 
@@ -715,7 +946,7 @@ function withSessionNote(systemPrompt, session) {
       `Active procedure: ${p.id} (${p.name}), ${next}. Answers so far: ${answers}.\n` +
         `Guardrails for this procedure:\n${p.guardrails.map((g) => `- ${g}`).join("\n")}`
     );
-  } else if (run?.status === "escalated") {
+  } else if (run?.status === "escalated" && !workspace.enabled) {
     parts.push("This chat was escalated to a human specialist, who is joining shortly (demo).");
   }
 
@@ -725,8 +956,13 @@ function withSessionNote(systemPrompt, session) {
   if (session.declined.size) {
     parts.push(`The customer declined: ${[...session.declined].join(", ")}. Don't bring these up again unless they ask.`);
   }
-  if (session.handoffs.some((h) => h.kind === "escalation")) {
-    parts.push("A service escalation was already created; don't create another.");
+  if (session.lastHuman) parts.push(humanNote(session.lastHuman));
+  if (openEscalation(session)) {
+    parts.push(
+      workspace.enabled
+        ? "The customer asked for a person earlier, but live chat wasn't available. If they ask again, call escalate_to_human to retry."
+        : "A service escalation was already created; don't create another."
+    );
   }
   return `${systemPrompt.trimEnd()}\n\n${parts.join("\n\n")}`;
 }
@@ -736,7 +972,7 @@ function isValidHistory(messages) {
   return (
     Array.isArray(messages) &&
     messages.length > 0 &&
-    messages.length <= 120 &&
+    messages.length <= MAX_HISTORY &&
     messages.every(
       (m) =>
         (m.role === "user" || m.role === "assistant") &&
@@ -749,7 +985,7 @@ function isValidHistory(messages) {
 }
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: BODY_LIMIT }));
 app.use(express.static(path.join(here, "public")));
 
 // Start a new chat session.
@@ -758,6 +994,19 @@ app.post("/api/session", (req, res) => {
   logActivity(session, "session", "Chat started: anonymous visitor", "info");
   res.json({ sessionId: session.id, agent_view: agentView(session) });
 });
+
+if (workspace.enabled) {
+  // The workspace calls these when the human agent replies, resolves or hands back.
+  app.use("/api/handoff", workspace.handoffRoutes(handoffHandlers));
+
+  // The chat page polls this while a human has the chat. ?after= is the last event it has.
+  app.get("/api/session/:id/events", (req, res) => {
+    const session = getSession(req.params.id);
+    if (!session) return res.status(404).json({ error: "Your session has expired. Please start over." });
+    const after = Number(req.query.after) || 0;
+    res.json({ mode: session.mode, events: session.events.filter((e) => e.seq > after), agent_view: agentView(session) });
+  });
+}
 
 // Read-only view of the loaded procedure configs (Demo controls).
 app.get("/api/procedures", (req, res) => res.json({ procedures }));
@@ -791,6 +1040,7 @@ app.post("/api/verify", (req, res) => {
         r.eligible ? "ok" : "info"
       );
     }
+    refreshHumanContext(session);
     return reply("verified", { firstName: firstName(customer) });
   }
 
@@ -799,6 +1049,7 @@ app.post("/api/verify", (req, res) => {
     session.auth = "locked";
     session.pendingCustomerId = null;
     logActivity(session, "verification", `Verification: locked after ${MAX_OTP_ATTEMPTS} failed attempts`, "blocked");
+    refreshHumanContext(session);
     return reply("locked");
   }
   const attemptsLeft = MAX_OTP_ATTEMPTS - session.failedAttempts;
@@ -832,6 +1083,17 @@ app.post("/api/chat", async (req, res) => {
   const agentPrompt = loadAgentPrompt(AGENT);
   if (!agentPrompt) return res.status(500).json({ error: "Agent prompt is missing." });
   if (!isValidHistory(history)) return res.status(400).json({ error: "Invalid message history." });
+
+  // A human has this chat: pass the message on instead of calling Claude.
+  if (session.mode === "human") {
+    const relay = await relayToHuman(session, history.at(-1).content);
+    if (relay === "failed") return res.status(502).json({ error: "Your message didn't reach the specialist. Please try again." });
+    if (relay === "sent") {
+      session.history = history;
+      return res.json({ relayed: true, agent_view: agentView(session) });
+    }
+    // "closed": the human chat is over, so Lumina answers below
+  }
 
   // Copy the browser's history; tool calls and results get appended to this copy.
   const messages = history.map((m) => ({ role: m.role, content: m.content }));
@@ -919,6 +1181,16 @@ const server = app.listen(PORT);
 server.on("listening", () => {
   console.log(`Northlake Bank demo running at http://localhost:${PORT}`);
   console.log(`CRM: ${crm.label}${crm.name === "mock" ? " (data/leads.json; set CRM=salesforce in .env to sync)" : ""}`);
+  if (workspace.enabled) {
+    workspace.register({
+      botId: "lumina",
+      name: "Lumina",
+      brand: "Northlake Bank",
+      color: "#1f4e8c",
+      callbackUrl: `http://localhost:${PORT}/api/handoff`,
+      skills: [...new Set([DEFAULT_SKILL, ...procedures.map((p) => p.outcome.skill).filter(Boolean)])],
+    });
+  }
 });
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {

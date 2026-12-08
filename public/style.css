@@ -161,6 +161,14 @@ body {
   background: var(--bot-bubble);
   border-bottom-left-radius: 4px;
 }
+/* A human agent from the agent workspace */
+.bubble.human {
+  align-self: flex-start;
+  background: var(--teal-soft);
+  border-bottom-left-radius: 4px;
+}
+.human-name { font-size: 0.75rem; font-weight: 600; color: var(--teal-dark); }
+.human-line { margin-top: 6px; font-size: 0.85rem; font-weight: 600; color: var(--teal-dark); }
 .bubble.error {
   align-self: center;
   background: var(--bad-soft);

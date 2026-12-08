@@ -28,6 +28,7 @@
   ],
   "outcome": {
     "lead_type": "Deposit growth lead",
+    "skill": "banking.deposits",
     "handoff_target": { "name": "Jordan Park", "title": "Personal Banker", "credential": null, "team": "Personal Banking" }
   }
 }

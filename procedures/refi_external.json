@@ -28,6 +28,7 @@
   ],
   "outcome": {
     "lead_type": "Refinance / consolidation lead",
+    "skill": "banking.lending",
     "handoff_target": { "name": "Maria Chen", "title": "Mortgage Loan Officer", "credential": "NMLS #000000", "team": "Mortgage Lending" }
   }
 }

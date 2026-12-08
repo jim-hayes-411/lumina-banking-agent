@@ -7,6 +7,7 @@
 //   POST /api/appointment  a slot clicked in the appointment card
 //   POST /api/callback     "just call me" clicked in the appointment card (no slot)
 //   GET  /api/procedures   the procedure configs (Demo controls)
+//   GET  /api/session/:id/events  what the human agent did (polled only while a human has the chat)
 
 const GREETING = "Hi, I'm Lumina, Northlake Bank's virtual assistant. What can I help you with today?";
 const QUICK_REPLIES = ["Check my balance", "Mortgage & home equity", "Questions about an account"];
@@ -17,6 +18,12 @@ const VERIFIED_NOTE = "(I entered the code in the secure form.)";
 const LOCKED_NOTE = "(The secure form says verification is locked.)";
 const bookedNote = (label) => `(I booked ${label} in the appointment card.)`;
 const CALLBACK_NOTE = "(I chose \"Just call me\" in the appointment card instead of picking a time.)";
+
+const agentSaidNote = (e) => `(${e.agent}, a Northlake specialist, said: ${e.text.slice(0, 3800)})`;
+const agentLeftNote = (e) =>
+  e.type === "handed_back" ? `(${e.agent} handed the chat back to Lumina.)` : `(${e.agent} closed the live chat.)`;
+
+const POLL_MS = 2000; // how often to check for messages from a human agent
 
 const PERSONAS = [
   ["dana.morgan@example.com", "Homeowner → HELOC / refi"],
@@ -46,6 +53,11 @@ let history = []; // the conversation, sent to the server each time
 let conversationId = 0; // bumps on Start over so late replies from an old chat are ignored
 let lastAuth = null;
 let shownActivity = 0; // how many activity lines are already on screen
+let live = false; // true while a human agent has the chat
+let lastEvent = 0; // the last human agent event we've shown
+let sending = false; // a message is on its way to the server
+let pollTimer = null;
+let lastView = ""; // the Agent view as last drawn while polling
 
 // ---------------------------------------------------------------------------
 // Small UI helpers
@@ -157,14 +169,29 @@ function sendUserMessage(text) {
 // Talking to Lumina
 // ---------------------------------------------------------------------------
 
+// A hidden note about something done in a card. Lumina reacts to it; a human agent
+// doesn't need it, because the server updates their context panel.
+function sendNote(content) {
+  history.push({ role: "user", content });
+  if (!live) sendToAgent();
+}
+
 async function sendToAgent() {
   const myConversation = conversationId;
+  sending = true;
   setInputEnabled(false);
-  const typing = showTyping();
+  const typing = live ? el("div") : showTyping(); // a person doesn't answer instantly
   try {
     const data = await postJson("/api/chat", { sessionId, messages: history });
     if (myConversation !== conversationId) return; // visitor clicked Start over meanwhile
     typing.remove();
+    if (data.relayed) {
+      renderAgentView(data.agent_view);
+      return;
+    }
+    // Lumina answered, so the human has left. Show what they did before the reply.
+    if (live) await pollEvents(true);
+    if (myConversation !== conversationId) return;
     history.push({ role: "assistant", content: data.reply });
     addBubble(data.reply, "assistant");
     for (const card of data.cards || []) addDataCard(card);
@@ -172,7 +199,9 @@ async function sendToAgent() {
     if (data.appointment) addAppointmentCard(data.appointment);
     if (data.booking) markBooked(data.booking); // booked by telling Lumina instead of clicking
     if (data.callback) markCallback(); // asked Lumina for a call instead of a time
-    if (data.escalation) addBubble("Connecting you to a Northlake specialist… (demo)", "system");
+    if (data.escalation === "live") addBubble("Connecting you to a Northlake specialist…", "system");
+    else if (data.escalation === "offline") addBubble("Live chat isn't available right now", "system");
+    else if (data.escalation) addBubble("Connecting you to a Northlake specialist… (demo)", "system");
     renderAgentView(data.agent_view);
   } catch (err) {
     if (myConversation !== conversationId) return;
@@ -180,8 +209,82 @@ async function sendToAgent() {
     history.pop(); // drop the message that failed so the visitor can resend it
     addBubble(`⚠️ ${err.message}`, "error");
   } finally {
-    if (myConversation === conversationId) setInputEnabled(true);
+    if (myConversation === conversationId) {
+      sending = false;
+      setInputEnabled(true);
+    }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Live chat with a human agent. The server relays what we send; their replies
+// are picked up here. Polling only runs while a human has the chat.
+// ---------------------------------------------------------------------------
+
+function startLive() {
+  live = true;
+  pollLoop();
+}
+
+function stopLive() {
+  live = false;
+  clearTimeout(pollTimer);
+}
+
+async function pollLoop() {
+  const myConversation = conversationId;
+  await pollEvents();
+  if (live && myConversation === conversationId) pollTimer = setTimeout(pollLoop, POLL_MS);
+}
+
+// answered: Lumina has already replied to the customer's latest message.
+async function pollEvents(answered = false) {
+  const myConversation = conversationId;
+  let res, data;
+  try {
+    res = await fetch(`/api/session/${sessionId}/events?after=${lastEvent}`);
+    data = await res.json();
+  } catch {
+    return; // connection blip: the next poll tries again
+  }
+  // While a message is on its way, leave this for the next poll so the history stays in order.
+  if (myConversation !== conversationId || !live || (sending && !answered)) return;
+  if (!res.ok) {
+    stopLive();
+    addBubble(`⚠️ ${data.error}`, "error");
+    return;
+  }
+
+  let handedBack = false;
+  for (const event of data.events) {
+    if (event.seq <= lastEvent) continue;
+    lastEvent = event.seq;
+    if (event.type === "message") {
+      addAgentBubble(event);
+      history.push({ role: "user", content: agentSaidNote(event) });
+      continue;
+    }
+    const text = {
+      resolved: `${event.agent} has closed this chat`,
+      handed_back: `${event.agent} handed you back to Lumina`,
+      closed: "The live chat has ended",
+    }[event.type];
+    addBubble(text, "system");
+    history.push({ role: "user", content: agentLeftNote(event) });
+    handedBack = event.type === "handed_back";
+  }
+
+  if (data.mode !== "human") stopLive();
+  const view = JSON.stringify(data.agent_view);
+  if (view !== lastView) renderAgentView(data.agent_view);
+  lastView = view;
+  if (handedBack && !live && !answered) sendToAgent(); // Lumina picks up where the human left off
+}
+
+function addAgentBubble({ agent, text }) {
+  const bubble = addBubble("", "human");
+  bubble.append(el("div", "human-name", agent), el("div", null, text));
+  scrollToBottom();
 }
 
 // ---------------------------------------------------------------------------
@@ -241,8 +344,7 @@ function addOtpCard({ maskedEmail }) {
         disableOtpForm(otpForm);
         setOtpStatus(status, "✓ Verified", "ok");
         card.classList.add("done");
-        history.push({ role: "user", content: VERIFIED_NOTE });
-        sendToAgent();
+        sendNote(VERIFIED_NOTE);
       } else if (data.status === "invalid") {
         const left = data.attemptsLeft;
         setOtpStatus(status, `That code didn't match. ${left} attempt${left === 1 ? "" : "s"} left.`, "warn");
@@ -255,8 +357,7 @@ function addOtpCard({ maskedEmail }) {
           "Too many incorrect codes. For your security, verification is locked for this chat. A Northlake team member can help verify you another way.",
           "error"
         );
-        history.push({ role: "user", content: LOCKED_NOTE });
-        sendToAgent();
+        sendNote(LOCKED_NOTE);
       } else {
         disableOtpForm(otpForm);
         setOtpStatus(status, "This code has expired. Ask Lumina to send a new one.", "warn");
@@ -331,8 +432,7 @@ async function pickSlot(card, slot) {
     if (data.status === "booked" || data.status === "already_booked") {
       markBooked(data.appointment);
       if (data.status === "booked") {
-        history.push({ role: "user", content: bookedNote(slot.label) });
-        sendToAgent();
+        sendNote(bookedNote(slot.label));
       }
     } else {
       setOtpStatus(card.querySelector(".otp-status"), "That time isn't available any more. Ask Lumina for help.", "warn");
@@ -358,8 +458,7 @@ async function chooseCallback(card) {
     if (data.status === "callback_requested" || data.status === "callback_already_requested") {
       markCallback();
       if (data.status === "callback_requested") {
-        history.push({ role: "user", content: CALLBACK_NOTE });
-        sendToAgent();
+        sendNote(CALLBACK_NOTE);
       }
     } else {
       setOtpStatus(card.querySelector(".otp-status"), "Something changed. Ask Lumina for help.", "warn");
@@ -474,6 +573,10 @@ function renderAgentView(view) {
   const badge = el("div", `auth-badge ${kind}`);
   badge.append(el("span", "auth-dot"), el("span", null, view.auth === "verified" ? `Verified: ${view.name}` : title));
   authEl.append(badge, el("div", "auth-sub", sub));
+  if (view.human) {
+    authEl.append(el("div", "human-line", view.human.agent ? `With human agent: ${view.human.agent}` : "Waiting for a human agent"));
+    if (!live) startLive();
+  }
   securePillEl.hidden = view.auth !== "verified";
   if (lastAuth !== null && lastAuth !== view.auth) flash(authEl.parentElement);
 
@@ -718,6 +821,10 @@ form.addEventListener("submit", (event) => {
 // offers and handoffs all start fresh), cleared chat and panel, greeting again.
 function newSession() {
   conversationId++;
+  stopLive();
+  lastEvent = 0;
+  lastView = "";
+  sending = false;
   sessionId = null;
   history = [];
   lastAuth = null;

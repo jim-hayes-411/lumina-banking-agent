@@ -3,6 +3,7 @@
 // Every adapter has the same two calls:
 //   createLead(lead)       → { id, url } of the CRM record (or null for the mock)
 //   createCase(escalation, { topic }) → { id, url } (or null)
+//   closeCase(id)          (optional) close it when a human agent resolves the chat
 // and throws on failure. This module adds what every adapter needs:
 //   - a local copy first (data/leads.json, data/escalations.json), so nothing is lost
 //   - failures are caught and returned, never thrown: the demo keeps going and the
@@ -37,3 +38,15 @@ export const syncLead = (lead) => sync("Lead", lead, mock.saveLeadLocally, adapt
 // options.topic: a few words for the Case subject ("Lumina escalation: <topic>").
 export const syncCase = (escalation, options = {}) =>
   sync("Case", escalation, mock.saveCaseLocally, adapter.createCase, options);
+
+// Close a synced Case. Returns null if there's nothing to close, else { status, error? }.
+export async function closeCase(synced) {
+  if (synced?.status !== "synced" || !adapter.closeCase) return null;
+  try {
+    await adapter.closeCase(synced.id);
+    return { status: "closed" };
+  } catch (err) {
+    console.error(`${adapter.label} Case close failed:`, err.message);
+    return { status: "failed", error: err.message };
+  }
+}

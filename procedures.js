@@ -151,6 +151,14 @@ export function buildLead({ customer, run, description, transcript }) {
   };
 }
 
+// The same transcript as a list of messages, for the agent workspace.
+export function transcriptMessages(history) {
+  return history.slice(1).map((m) => {
+    if (m.role === "user" && /^\(.*\)$/s.test(m.content)) return { role: "bot", text: `[Event] ${m.content.slice(1, -1)}` };
+    return { role: m.role === "user" ? "customer" : "bot", text: m.content };
+  });
+}
+
 // Turn the chat history into a readable transcript. The opening hidden "Hi!" is
 // dropped; hidden notes from the secure forms are shown as events.
 export function formatTranscript(history) {

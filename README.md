@@ -36,6 +36,10 @@ Lead (or Case, for escalations) when the Salesforce integration is switched on. 
 - **Human escalation.** "Talk to a person" at any point creates a service-escalation case with a
   summary, verified status, procedure progress and the transcript (a Salesforce Case with
   `CRM=salesforce`).
+- **Live human handoff (optional).** With the Agent Workspace connected, an escalated chat is routed
+  by skill to a human agent, who sees the summary, transcript and Agent view. The customer stays in
+  the same window while the server relays messages instead of calling Claude. The agent can resolve
+  the chat or hand it back with a note, and Lumina resumes the procedure where it stopped.
 - **Pluggable CRM, fail-safe sync.** Leads and cases go through a small adapter layer
   (mock, Salesforce, HubSpot stub). If the CRM is down or rejects the record, the demo carries on:
   the card shows "CRM sync failed, saved locally" and the error is logged in the Agent view.
@@ -111,6 +115,7 @@ public/           Chat window, cards and Agent view (vanilla HTML/CSS/JS)
 crm/              CRM adapters: index.js (picker + fail-safe), mock.js, salesforce.js, hubspot.js (stub)
 scripts/          sf-check.js: Salesforce connection and org-setup check
 bank-data.js      Knowledge search and customer lookups
+workspace-connector.js  Agent Workspace client and /api/handoff routes (no banking code)
 procedures.js     Procedure loader, eligibility rules, step tracking, lead builder
 server.js         Express server, sessions, verification, tool loop, guardrails
 ```
@@ -179,6 +184,21 @@ until then). Lead and Case cards then show **Synced to Salesforce**, the record 
 **Open record** link. To see the fail-safe, break `SF_CLIENT_SECRET`: the chat still works and the
 cards say **CRM sync failed, saved locally** (local copies go to `data/leads.json` and
 `data/escalations.json`).
+
+## Human agent handoff
+
+Optional. When a customer asks for a person, Lumina can send the chat to a separate Agent Workspace
+app, where a human agent picks it up with the summary, transcript and Agent view already on screen.
+
+- **Routing:** each procedure's `outcome.skill` picks the queue. With no procedure running it's `banking.service`.
+- **Live chat:** the customer stays in the same window. The server relays messages instead of calling
+  Claude, and the page polls for replies every 2 seconds (production would use websockets).
+- **Hand back:** the agent leaves a note and Lumina resumes the procedure where it stopped.
+- **Resolve:** closes the chat, and sets the Salesforce Case to Closed when `CRM=salesforce`.
+- **Workspace down:** Lumina says live chat isn't available and tries again the next time the customer asks.
+
+To switch it on, set `WORKSPACE_URL` (e.g. `http://localhost:3100`) and `WORKSPACE_BOT_KEY` (lumina's key
+from the workspace's `BOT_KEYS`) in `.env`, then restart. If either is blank, it's off.
 
 ## Screenshots
 

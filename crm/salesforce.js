@@ -151,3 +151,7 @@ export async function createLead(lead) {
 export async function createCase(escalation, options) {
   return create("Case", toSalesforceCase(escalation, options));
 }
+
+export async function closeCase(id) {
+  await request("PATCH", `/sobjects/Case/${id}`, { Status: "Closed" });
+}
